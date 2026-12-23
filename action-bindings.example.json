@@ -1,0 +1,30 @@
+{
+  "lights": {
+    "sconces": [
+      "light.hue_color_lamp_6",
+      "light.hue_color_lamp_7",
+      "light.hue_color_lamp_9",
+      "light.hue_color_lamp_8",
+      "light.hue_color_lamp_11",
+      "light.hue_color_lamp_10",
+      "light.hue_color_lamp_12"
+    ],
+    "riser": [
+      "light.hue_lightstrip_1"
+    ]
+  },
+  "hue_sync": {
+    "light_sync_switch": "",
+    "light_sync_mode": "",
+    "light_sync_intensity": ""
+  },
+  "trinnov": {
+    "Cinema PC": "",
+    "Xbox": ""
+  },
+  "xbox": {
+    "Power on": "",
+    "Open Netflix": "",
+    "Open Blu-ray player": ""
+  }
+}

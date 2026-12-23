@@ -1,0 +1,33 @@
+
+# Local configuration and credentials
+config.json
+action-bindings.json
+.env
+.env.*
+!.env.example
+
+# Local saved shows
+running-orders.json
+
+# Generated Home Assistant files may contain webhook IDs or tokens
+Home-Assistant-*
+home-assistant-*
+
+# Python environments and caches
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Runtime output
+*.log
+logs/
+*.bak
+*.zip
+
+# Media
+*.mp4
+*.mkv
+*.mov
+*.avi
+*.m4v

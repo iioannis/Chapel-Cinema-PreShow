@@ -1,0 +1,217 @@
+"""Validated, clock-driven show engine. No GUI or network dependencies."""
+import copy
+import math
+import time
+
+KINDS = {'video', 'lights', 'wait', 'manual', 'projector', 'trinnov', 'xbox', 'hue_sync'}
+ACTIVE = {'next', 'playing', 'paused', 'waiting', 'waiting_paused', 'manual', 'sending', 'error'}
+
+
+def number(value, low, high, name):
+    if isinstance(value, bool):
+        raise ValueError(name + ' must be a number')
+    try:
+        result = float(value)
+    except (ValueError, TypeError):
+        raise ValueError(name + ' must be a number')
+    if not math.isfinite(result) or not low <= result <= high:
+        raise ValueError(f'{name} must be between {low} and {high}')
+    return result
+
+
+def validate(steps, resolve, bindings):
+    if not isinstance(steps, list) or not 1 <= len(steps) <= 200:
+        raise ValueError('Add between 1 and 200 steps.')
+    result = copy.deepcopy(steps)
+    for step in result:
+        if not isinstance(step, dict) or step.get('type') not in KINDS:
+            raise ValueError('Unknown step type')
+        kind = step['type']
+        if kind == 'video':
+            resolve(step.get('file', ''))
+        elif kind == 'lights':
+            if step.get('target') not in {'sconces', 'riser', 'both'}:
+                raise ValueError('Select a lighting target')
+            step['brightness'] = number(step.get('brightness'), 0, 100, 'Brightness')
+            step['fade'] = number(step.get('fade'), 0, 300, 'Fade')
+            if type(step.get('wait')) is not bool:
+                raise ValueError('Wait for fade must be yes or no')
+            if step.get('colour') not in {'keep', 'white', 'yellow', 'custom'}:
+                raise ValueError('Select a colour mode')
+            if step['colour'] == 'white':
+                step['kelvin'] = number(step.get('kelvin', 3000), 2000, 6500, 'Kelvin')
+            elif step['colour'] == 'custom':
+                step['hue'] = number(step.get('hue', 45), 0, 360, 'Hue')
+                step['saturation'] = number(step.get('saturation', 100), 0, 100, 'Saturation')
+        elif kind == 'hue_sync':
+            if step.get('mode') not in {'start', 'stop'}:
+                raise ValueError('Select Start sync or Stop sync')
+            step['settle'] = number(step.get('settle', 0), 0, 300, 'Settle time')
+            if step['mode'] == 'start':
+                for key, binding, allowed in [
+                    ('sync_mode', 'light_sync_mode', {'keep', 'video', 'music', 'game'}),
+                    ('intensity', 'light_sync_intensity', {'keep', 'subtle', 'moderate', 'high', 'intense'})
+                ]:
+                    step[key] = step.get(key, 'keep')
+                    if step[key] not in allowed:
+                        raise ValueError('Invalid Hue Sync ' + key)
+                    if step[key] != 'keep' and not bindings.get('hue_sync', {}).get(binding):
+                        raise ValueError('Configure hue_sync.' + binding + ' or select Keep existing')
+        elif kind == 'wait':
+            step['seconds'] = number(step.get('seconds'), 0, 86400, 'Wait')
+        elif kind == 'manual':
+            if not isinstance(step.get('message'), str) or not step['message'].strip():
+                raise ValueError('Enter a manual instruction')
+        elif kind == 'projector':
+            if not isinstance(step.get('profile'), str) or not step['profile'].strip():
+                raise ValueError('Enter a projector profile name')
+            if step.get('mode') not in {'unchanged', '2D', '3D'}:
+                raise ValueError('Select a projector mode')
+        else:
+            if step.get('choice') not in bindings[kind]:
+                raise ValueError('Select a configured ' + kind + ' choice')
+            step['settle'] = number(step.get('settle', 0), 0, 300, 'Settle time')
+    return result
+
+
+class Engine:
+    def __init__(self, player, resolve, send, bindings, clock=time.monotonic):
+        self.player, self.resolve, self.send = player, resolve, send
+        self.bindings, self.clock = bindings, clock
+        self.steps, self.log = [], []
+        self.phase, self.message, self.current = 'idle', 'Build a running order.', ''
+        self.index, self.generation, self.request = -1, 0, 0
+        self.due, self.remaining, self.started = 0, 0, 0
+
+    def note(self, text):
+        self.message = text
+        self.log.append(text)
+        self.log = self.log[-100:]
+
+    def snapshot(self):
+        return dict(phase=self.phase, message=self.message, current=self.current,
+                    position=self.index + 1, count=len(self.steps), log=list(self.log),
+                    remaining=max(0, round(self.due-self.clock(), 1)) if self.phase == 'waiting' else self.remaining,
+                    elapsed=self.player.elapsed(), duration=self.player.duration())
+
+    def start(self, steps):
+        if self.phase in ACTIVE:
+            raise ValueError('Stop the current sequence first.')
+        validated = validate(steps, self.resolve, self.bindings)
+        self.generation += 1
+        self.steps, self.index, self.log = validated, -1, []
+        self.phase = 'next'
+        self.note('Sequence started. Only listed steps will run.')
+
+    def stop(self):
+        self.generation += 1
+        self.player.stop()
+        self.phase, self.due, self.current = 'stopped', 0, ''
+        self.note('Stopped. Lighting left unchanged; already sent device commands cannot be recalled.')
+
+    def advance(self):
+        self.player.stop()
+        self.phase, self.due = 'next', 0
+
+    def pause(self):
+        if self.phase == 'playing':
+            self.player.pause(True)
+            self.phase = 'paused'
+        elif self.phase == 'paused':
+            self.player.pause(False)
+            self.started = self.clock()
+            self.phase = 'playing'
+        elif self.phase == 'waiting':
+            self.remaining = max(0, self.due-self.clock())
+            self.phase = 'waiting_paused'
+        elif self.phase == 'waiting_paused':
+            self.due = self.clock() + self.remaining
+            self.phase = 'waiting'
+
+    def continue_step(self):
+        if self.phase == 'manual':
+            self.note('Manual step confirmed by operator.')
+            self.advance()
+
+    def skip(self):
+        if self.phase == 'sending':
+            raise ValueError('Wait for the current request to return, or Stop.')
+        if self.phase in ACTIVE:
+            self.note('Operator skipped: ' + self.current)
+            self.advance()
+
+    def wait(self, seconds):
+        self.phase = 'waiting'
+        self.due = self.clock() + seconds
+
+    def complete_request(self, generation, request, error):
+        if generation != self.generation or request != self.request or self.phase != 'sending':
+            return
+        if error:
+            self.phase = 'error'
+            self.note('Request failed: ' + error + '. Check device state, then Skip or Stop; no automatic retry.')
+            return
+        self.note('Request sent to Home Assistant (physical completion is not confirmed).')
+        step = self.steps[self.index]
+        delay = step['fade'] if step['type'] == 'lights' and step['wait'] else step.get('settle', 0)
+        self.wait(delay)
+
+    def run_step(self):
+        step = self.steps[self.index]
+        kind = step['type']
+        self.current = step.get('file') or step.get('profile') or step.get('choice') or kind.title()
+        self.note(f'Step {self.index+1}: {self.current}')
+        if kind == 'video':
+            self.player.play(str(self.resolve(step['file'])))
+            self.started, self.phase = self.clock(), 'playing'
+        elif kind == 'wait':
+            self.wait(step['seconds'])
+        elif kind == 'manual':
+            self.phase = 'manual'
+            self.note(step['message'])
+        elif kind == 'projector':
+            self.note('SIMULATION ONLY — projector profile: ' + step['profile'] + '; mode: ' + step['mode'])
+            self.phase = 'next'
+        else:
+            payload = dict(step)
+            if kind == 'hue_sync':
+                if not self.bindings.get('hue_sync', {}).get('light_sync_switch'):
+                    self.phase = 'manual'
+                    self.note('Hue Sync not connected: ' + step['mode'] + ' light sync manually, then Continue.')
+                    return
+                payload = {'type': 'hue_sync', 'mode': step['mode']}
+                if step['mode'] == 'start':
+                    payload.update(sync_mode=step.get('sync_mode', 'keep'), intensity=step.get('intensity', 'keep'))
+            if kind in {'trinnov', 'xbox'}:
+                script = self.bindings[kind][step['choice']]
+                if not script:
+                    self.phase = 'manual'
+                    self.note(f'Not connected: {kind} / {step["choice"]}. Perform this manually, then Continue.')
+                    return
+                payload = {'type': 'script', 'script': script}
+            self.phase = 'sending'
+            self.request += 1
+            self.send(self.generation, self.request, payload)
+
+    def tick(self):
+        try:
+            if self.phase == 'next':
+                self.index += 1
+                if self.index >= len(self.steps):
+                    self.index = len(self.steps)-1
+                    self.phase, self.current = 'finished', ''
+                    self.note('Sequence complete. No automatic lighting cue was sent.')
+                else:
+                    self.run_step()
+            elif self.phase == 'waiting' and self.clock() >= self.due:
+                self.advance()
+            elif self.phase == 'playing':
+                status = self.player.status()
+                if status == 'ended':
+                    self.advance()
+                elif status in {'error', 'stopped'} or (status in {'opening', 'idle'} and self.clock()-self.started > 30):
+                    raise RuntimeError('Video failed or stopped unexpectedly')
+        except Exception as error:
+            self.player.stop()
+            self.phase = 'error'
+            self.note(str(error) + '. Sequence paused; choose Skip or Stop.')
