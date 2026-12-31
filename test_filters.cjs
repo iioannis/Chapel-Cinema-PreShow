@@ -34,6 +34,11 @@ setImmediate(async()=>{
  pad.axes[0]=0;pad.buttons[0]={pressed:true};context.gamepad(10);assert(els.detail.open);
  await els.playNow.click();assert.deepEqual(sent,[{id:'1'}]);assert(!els.detail.open);
  els.exitWall.click();assert.equal(els.order.children.length,0);
+ rows[0].group=rows[1].group='same';
+ els.enterWall.click();count(2);els.results.children[0].click();
+ context.navigate('ArrowDown');assert.equal(els.editionPick.value,'0');
+ await els.playNow.click();assert.deepEqual(sent.at(-1),{id:'0'});
+ els.exitWall.click();count(3);
  filter('rangeFilm','HDR',2);filter('dimFilm','3D',1);filter('sizeFilm','1080p',0);filter('sizeFilm','4K',1);
  filter('audioFilm','Atmos',1);filter('channelsFilm','5.1',0);filter('channelsFilm','7.1',1);
  els.results.children[0].onclick();els.append.onclick();assert.equal(els.order.children.length,1);

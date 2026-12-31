@@ -1,3 +1,4 @@
+import artwork
 """Verified handoff to an operator-configured cinema player."""
 from fractions import Fraction
 import json
@@ -20,6 +21,7 @@ def settings():
 
 class Library:
     def __init__(self, cfg):
+        self.art=artwork.Artwork()
         self.cfg=cfg
         self.token=''
         self.scan=film_index.Scan(cfg)
@@ -34,6 +36,7 @@ class Library:
 
     def lock(self):
         self.scan.clear()
+        with self.art.lock:self.art.items.clear()
         self.token=''
         self.until=0
         self.entries=[]
@@ -91,7 +94,19 @@ class Library:
         except ValueError:
             if adult:self.lock()
             raise
-        return dict(viewer=who,unlocked=bool(self.token),expires=max(0,int(self.until-time.monotonic())),editions=rows)
+        self.art.register(audience,artwork.studio(self.cfg,rows,self.entries if adult else []))
+        return dict(tmdbReady=bool(artwork.token()),viewer=who,unlocked=bool(self.token),expires=max(0,int(self.until-time.monotonic())),editions=rows)
+
+    def artwork(self,body):
+        mode=body['audience']
+        eid=body['id']
+        if mode=='adult':self.adult()
+        elif mode!='kids':raise ValueError('Unknown audience')
+        if mode=='kids' and not any(e['id']==eid for e in self.post('list',profile='Genevieve')['editions']):
+            raise ValueError('Unavailable')
+        data=self.art.action(mode,eid,body,lambda:self.poster(eid,mode))
+        if mode=='adult':self.adult()
+        return data
 
     def poster(self,eid,audience):
         if not isinstance(eid,str):raise ValueError('Missing edition')

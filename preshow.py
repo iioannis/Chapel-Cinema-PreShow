@@ -191,8 +191,9 @@ def main():
                         return self.reply({'error':'Unlock on cinema PC'},403)
                     library.unlock(body['pin'])
                     return self.reply({'ok':True})
-                if path=='/api/poster':
-                    return self.reply(library.poster(body['id'],body['audience']),mime='image/jpeg')
+                if path in ('/api/poster','/api/artwork'):
+                    data=library.artwork(body)
+                    return self.reply(data,mime='image/jpeg' if isinstance(data,bytes) else 'application/json')
                 if path=='/api/features':
                     return self.reply(library.list(body.get('audience','auto'),body.get('poll') is True))
                 if path=='/api/feature-lock':

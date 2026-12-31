@@ -1,4 +1,13 @@
-# Chapel Cinema PreShow 2.2.0
+# Chapel Cinema PreShow 2.3.0
+
+## Posters and editions
+
+Start Studio, then PreShow under the same Windows account. PreShow reads the existing TMDB_READ_TOKEN from the environment or the Windows user setting. The configured indicator means a value was found. It does not validate the token. No credential goes into the page or project. The first library load queries TMDB for movie IDs or titles and years and downloads artwork. Local JPEG files and published Studio art take precedence unless you explicitly choose a replacement.
+
+The wall displays grouped editions. Open a movie, use up/down to change edition, then Play now. Sequencer results remain per edition. Adults can open Change poster or correct match, search for the film and choose an image. Refresh films after background matching to regroup newly identified duplicates. Ambiguous results require selection. UK certificates from TMDB are informational only.
+
+PreShow reads the Studio 1.9.3 catalogue database in read-only mode for matching entries, with title search as a fallback. Only Studio controls publication and permissions. Manual matches and overrides are local to PreShow under %LOCALAPPDATA%\ChapelCinema\Artwork. After a same-folder rename rescan Studio before refreshing PreShow. Artwork can follow an unchanged source using folder, size and modification time. Saved show identifiers are not rewritten.
+
 
 Choose Altitude in MPC-BE playback screen. The default persists across restarts. Add a screen cue before a clip to change outputs for the rest of that show or until another cue. Test a short preview first. MPC-BE opens a separate fullscreen process for each clip, so brief transitions are possible. PreShow checks the window position after launch and attempts to correct it. An initial flash on another screen is possible.
 
