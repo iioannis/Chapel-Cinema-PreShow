@@ -135,7 +135,7 @@ class Player:
             for step in steps:
                 if step['type']=='screen':self.select(step)
                 if step['type']=='video':choose(self.cfg);executable(self.cfg)
-                if step['type']=='feature' and any(x['type']=='screen' for x in steps):feature.inspect(step['id'])
+                if step['type']=='feature' and any(x['type']=='screen' for x in steps):feature.inspect(step['id'],manual=step.get('manualDisplay',False))
         finally:
             self.cfg.update(saved)
             if 'screen_name' not in saved:self.cfg.pop('screen_name',None)

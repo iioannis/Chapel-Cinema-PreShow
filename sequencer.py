@@ -39,8 +39,10 @@ def validate(steps, resolve, bindings):
                 raise ValueError('Choose one Studio edition')
             seen_feature = True
             eid, label = step['id'], str(step.get('label','Feature'))[:240]
+            manual=step.get('manualDisplay') is True
             step.clear()
             step.update(type='feature', id=eid, label=label)
+            if manual:step['manualDisplay']=True
         elif kind == 'video':
             resolve(step.get('file', ''))
         elif kind == 'lights':
@@ -139,7 +141,7 @@ class Engine:
             self.player.preflight(validated,self.feature)
         if not any(step['type']=='screen' for step in validated):
             for step in validated:
-                if step['type']=='feature':self.feature.inspect(step['id'])
+                if step['type']=='feature':self.feature.inspect(step['id'],manual=step.get('manualDisplay',False))
         self.steps, self.index, self.log = validated, -1, []
         self.phase = 'next'
         self.note('Sequence started. Only listed steps will run.')
@@ -250,10 +252,10 @@ class Engine:
             self.phase='next'
         elif kind == 'feature':
             self.current=step['label']
-            self.note(self.feature.prepare(step['id'])+' · Confirm settings with Continue to play.')
+            self.note(self.feature.prepare(step['id'],manual=step.get('manualDisplay',False))+' · Confirm settings with Continue to play.')
             self.phase='confirm_feature'
             self.due=self.clock()+45
-            if self.direct and not self.feature.pending[0]['stereo']['enabled']:
+            if self.direct and not step.get('manualDisplay') and not self.feature.pending[0]['stereo']['enabled']:
                 self.continue_step()
         elif kind == 'video':
             end=self.index
@@ -301,7 +303,11 @@ class Engine:
         try:
             if self.phase=='checking':
                 if not self.check.done():return
-                probe=self.check.result()
+                try:probe=self.check.result()
+                except Exception as error:
+                    self.phase='preflight_failed'
+                    self.note('Show not started. No cues sent. '+str(error))
+                    return
                 self.steps,self.direct=probe.steps,probe.direct
                 self.phase='next'
                 self.note('Playback checks passed.')
@@ -351,4 +357,4 @@ class Engine:
             self.player.stop()
             self.reel=None
             self.phase = 'error'
-            self.note(str(error) + '. Sequence paused; choose Skip or Stop.')
+            self.note(str(error).rstrip('.') + '. Sequence paused; choose Skip or Stop.')

@@ -1,4 +1,4 @@
-# Chapel Cinema PreShow 2.4.0
+# Chapel Cinema PreShow 2.4.1
 
 ## Trailer playlists
 
@@ -38,3 +38,7 @@ Open Home Assistant connections and choose Check cue mappings. Edit action-bindi
 Start.cmd uses the existing webhook. Copy the generated Home-Assistant-Sequencer.yaml into the existing Home Assistant automation after any binding changes and enable it. Keep the webhook ID private. Check the automation trace after a test cue. A webhook response alone cannot confirm execution.
 
 Alternatively close the original server and run Start-Direct-HA.cmd. Verify the printed URL before entering a Home Assistant long-lived token for this session. Use a trusted connection, preferably HTTPS. No token is written to the project. This mode bypasses the automation for all device cues and requires the same action-bindings.json. The check lists missing entities and states. Switch state is checked after sync commands. Light and script requests confirm service acceptance only. A script can start without the hardware completing the input change. No automatic retries.
+
+## Missing playback profiles
+
+Failed startup checks leave the order editable. No cues are sent, and Skip cannot advance a failed check. Use Check setup on the selected edition to see its filename, stereo layout and signal. For files you know MPC-BE can play, enable Manual display if profile missing on the feature step or in the poster dialog. PreShow keeps the current signal for unrecognised profiles and asks for confirmation before playback. Earlier cues run before this confirmation. This option does not convert 3D, decode MVC or select a different edition. Use a verified compatible edition when available.

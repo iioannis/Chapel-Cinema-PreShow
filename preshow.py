@@ -98,7 +98,7 @@ def main():
         if command in ('start','direct'):
             if engine.phase in ACTIVE:raise ValueError('Stop the current show first.')
             direct=command=='direct'
-            steps=[dict(type='feature',id=body['id'],label='Direct playback')] if direct else body.get('steps')
+            steps=[dict(type='feature',id=body['id'],label='Direct playback',manualDisplay=body.get('manualDisplay') is True)] if direct else body.get('steps')
             cfg=dict(library.cfg)
             check=Feature(library,lambda:None)
             check.cfg=cfg

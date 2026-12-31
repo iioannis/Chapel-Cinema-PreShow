@@ -160,6 +160,13 @@ class Library:
         return doc,path
 
 
+def mode_warning(doc):
+    layout=doc['stereo'].get('layout','unknown')
+    signal=doc['video'].get('signal') or 'unspecified'
+    reason={'mvc':'MVC needs a compatible decoder. For Titan 3D select a verified Half-SBS edition.',
+            'sequential':'Sequential frames are not HDMI frame packing. Select a verified Half-SBS edition for Titan 3D.'}.get(layout,'Studio could not identify a supported projector mode.')
+    return f"{doc.get('file') or doc.get('title')} · layout {layout} · stereo signal {signal}. {reason}"
+
 def description(doc):
     p=doc['playback']
     display=p['display']
@@ -196,12 +203,15 @@ class Feature:
         self.proc=self.previous=self.pending=None
         self.started=0
 
-    def inspect(self,eid):
+    def inspect(self,eid,manual=False):
         doc,path=self.library.lookup(eid)
         p=doc['playback']
         key=p['preferredProfile']
-        if not key or p['projector']['mode'] is None:
-            raise ValueError('Missing compatible playback mode. Choose another edition.')
+        if not key or not p['projector']['mode']:
+            if not manual:
+                raise ValueError(mode_warning(doc)+' Choose a compatible edition or enable Manual display on the feature step.')
+            device,before=mpc.choose(self.cfg)
+            return doc,path,mpc.executable(self.cfg),before[1:],device,before,None
         overrides=self.cfg.get('profiles',{}).get(key,{})
         player=mpc.executable(self.cfg,overrides.get('player'))
         d=p['display']
@@ -220,8 +230,8 @@ class Feature:
             win.switch(device,dm,2)
         return doc,path,player,target,device,before,dm
 
-    def prepare(self,eid):
-        doc,path,player,target,device,before,dm=self.inspect(eid)
+    def prepare(self,eid,manual=False):
+        doc,path,player,target,device,before,dm=self.inspect(eid,manual)
         self.hide()
         if dm is not None:
             self.previous=(device,win.mode(device),before)
@@ -232,6 +242,9 @@ class Feature:
             raise ValueError('Windows active signal differs from requested timing.')
         self.pending=(doc,path,player,target,device,active[0])
         self.deadline=self.clock()+45
+        if not doc['playback']['preferredProfile'] or not doc['playback']['projector']['mode']:
+            return (mode_warning(doc)+f" Manual display · {active[0]} {active[1]} × {active[2]} @ {active[3]:.3f} Hz. "
+                    "MPC-BE will play the file as-is. Correct 3D is not guaranteed. Stop to cancel.")
         return f"{active[0]} {active[1]} × {active[2]} @ {active[3]:.3f} Hz · {player.name} · "+description(doc)
 
     def launch(self):

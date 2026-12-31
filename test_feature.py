@@ -51,3 +51,37 @@ class FeatureTests(TestCase):
             self.assertEqual(lib.lookup('one')[1],p)
             doc['sha256']='def'
             with self.assertRaises(ValueError):lib.lookup('one')
+
+class ManualDisplay(TestCase):
+    def setUp(self):
+        from feature import Feature
+        self.lib=Mock()
+        self.lib.cfg=dict(display='Altitude',switch_display=True)
+        self.doc=dict(file='film.mkv',stereo=dict(layout='mvc',enabled=True),video=dict(signal=''),playback=dict(preferredProfile=None,projector=dict(mode=None)))
+        self.lib.lookup.return_value=self.doc,Path('film.mkv')
+        self.f=Feature(self.lib,Mock())
+    def test_reject(self):
+        with self.assertRaisesRegex(ValueError,'film.mkv.*MVC'):
+            self.f.inspect('movie')
+    def test_failed_checks_never_complete(self):
+        send=Mock()
+        e=Engine(Mock(),Mock(),send,{},feature=self.f)
+        e.begin_check(lambda:self.f.inspect('movie'),Mock())
+        with self.assertRaises(ValueError):e.check.result(2)
+        e.tick();e.skip();e.tick()
+        self.assertEqual(e.phase,'preflight_failed')
+        self.assertIn('No cues sent',e.message)
+        send.assert_not_called()
+    def test_opt_in_and_confirm(self):
+        screens={'B':('Altitude',3840,2160,60)}
+        with patch('feature.mpc.executable',return_value='mpc-be64.exe'),patch('feature.win.displays',return_value=screens),patch('feature.win.switch') as switch,patch('feature.mpc.Session') as launch:
+            e=Engine(Mock(spec=[]),Mock(),Mock(),{},feature=self.f)
+            e.start([dict(type='feature',id='movie',manualDisplay=True)],direct=True)
+            e.tick()
+            self.assertEqual(e.phase,'confirm_feature')
+            self.assertIn('as-is',e.message)
+            switch.assert_not_called()
+            launch.assert_not_called()
+    def test_permission_still_required(self):
+        self.lib.lookup.side_effect=ValueError('Unlock first')
+        with self.assertRaisesRegex(ValueError,'Unlock first'):self.f.inspect('movie',manual=True)

@@ -138,6 +138,7 @@ async function loadThumbs(){
 $('artTools').ontoggle=()=>{if($('artTools').open)loadThumbs()};
 $('findArt').onclick=()=>art('search',{title:$('artTitle').value});
 function selectEdition(r){
+ $('manualDisplay').checked=false;
  chosen=r;filmControls();$('editionPick').value=r.id;
  $('detailInfo').textContent=[r.rating,r.kind,r.edition,r.cut,r.size,r.layout,r.colour,...new Set(r.audio.map(t=>t.format+' '+t.channels))].filter(Boolean).join(' · ');
  $('detailFile').textContent=r.file;$('detailError').textContent=r.status||'';
@@ -165,7 +166,7 @@ $('playNow').onclick=async()=>{
  if(!chosen||busy||playingRequest)return;
  playingRequest=true;$('playNow').disabled=true;$('detailError').textContent='Checking screen and edition…';
  try{
-  await api('direct',{id:chosen.id});
+  await api('direct',{id:chosen.id,...($('manualDisplay').checked?{manualDisplay:true}:{})});
   $('detail').close();await updateState()
  }catch(e){$('detailError').textContent=e.message}
  finally{playingRequest=false;$('playNow').disabled=false}
@@ -175,7 +176,7 @@ function wallState(state){
  if(state.screen&&screens.some(s=>s.device===state.screen))$('screen').value=state.screen;
  else if(!busy&&activeScreen)$('screen').value=activeScreen;
  for(const id of ['screen','cueScreen','refreshScreens'])$(id).disabled=busy;
- $('wallMessage').textContent=busy?state.message:(state.phase==='finished'?'Playback finished':'');
+ $('wallMessage').textContent=(busy||state.phase==='preflight_failed')?state.message:(state.phase==='finished'?'Playback finished':'');
  $('confirmNow').hidden=state.phase!=='confirm_feature';
  $('wallStop').hidden=!busy;
  $('wallPause').hidden=!['playing','paused','feature'].includes(state.phase);
