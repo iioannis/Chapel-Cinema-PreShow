@@ -9,6 +9,7 @@ class FeatureTests(TestCase):
     def setUp(self):
         self.f=Mock()
         self.f.prepare.return_value='Titan'
+        self.f.pending=({"stereo":{"enabled":True}},)
         self.now=0
         self.e=Engine(Mock(),Mock(),Mock(),{},clock=lambda:self.now,feature=self.f)
         self.steps=[dict(type='feature',id='one')]
@@ -60,10 +61,15 @@ class ManualDisplay(TestCase):
         self.doc=dict(file='film.mkv',stereo=dict(layout='mvc',enabled=True),video=dict(signal=''),playback=dict(preferredProfile=None,projector=dict(mode=None)))
         self.lib.lookup.return_value=self.doc,Path('film.mkv')
         self.f=Feature(self.lib,Mock())
-    def test_reject(self):
-        with self.assertRaisesRegex(ValueError,'film.mkv.*MVC'):
-            self.f.inspect('movie')
+    def test_native_mvc(self):
+        with patch('feature.mpc.executable',return_value='mpc-be64.exe'),patch('feature.win.displays',return_value={'B':('Altitude',3840,2160,60)}),patch('feature.win.switch') as switch:
+            doc,path,player,target,screen,signal,mode=self.f.inspect('movie')
+            self.assertTrue(doc['nativePlayback'])
+            self.assertEqual(target,(3840,2160,60))
+            self.assertIsNone(mode)
+            switch.assert_not_called()
     def test_failed_checks_never_complete(self):
+        self.lib.lookup.side_effect=ValueError("Movie unavailable")
         send=Mock()
         e=Engine(Mock(),Mock(),send,{},feature=self.f)
         e.begin_check(lambda:self.f.inspect('movie'),Mock())
@@ -85,3 +91,65 @@ class ManualDisplay(TestCase):
     def test_permission_still_required(self):
         self.lib.lookup.side_effect=ValueError('Unlock first')
         with self.assertRaisesRegex(ValueError,'Unlock first'):self.f.inspect('movie',manual=True)
+
+class BlockStereo(TestCase):
+    def setUp(self):
+        import time
+        self.tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.doc=dict(file='Gnomeo and Juliet 3D.mkv',editionId='scan-one',sha256=None,video=dict(signal='block_lr'),stereo=dict(enabled=True,layout='unknown'),playback=dict(preferredProfile=None,projector=dict(mode=None)))
+        self.lib=Library(dict(library_root=self.tmp.name,player='mpc-be64.exe'))
+        self.lib.art.base=Path(self.tmp.name)/'Artwork'
+        self.lib.token='test'
+        self.lib.until=time.monotonic()+300
+        self.lib._lookup=Mock(return_value=(self.doc,Path(self.doc['file'])))
+    def test_scope_and_reset(self):
+        self.lib.remember_sbs('scan-one',True)
+        lib=Library(self.lib.cfg)
+        lib.art.base=self.lib.art.base
+        lib._lookup=self.lib._lookup
+        self.assertEqual(lib.lookup('scan-one')[0]['confirmedOutput'],'sbs')
+        self.assertNotIn('confirmedOutput',self.doc)
+        self.doc['editionId']='scan-two'
+        self.assertNotIn('confirmedOutput',lib.lookup('scan-two')[0])
+        self.doc['editionId']='scan-one'
+        self.lib.remember_sbs('scan-one',False)
+        self.assertNotIn('confirmedOutput',lib.lookup('scan-one')[0])
+    def test_locked(self):
+        self.lib.lock()
+        with self.assertRaises(ValueError):self.lib.remember_sbs('scan-one',True)
+    def test_block_signal(self):
+        from feature import block_order,Feature
+        self.doc['video']['signal']='block_rl'
+        self.assertEqual(block_order(self.doc),'right eye first')
+        f=Feature(self.lib,Mock())
+        from feature import mode_warning
+        self.assertIn('right eye first',mode_warning(self.doc))
+        self.lib.remember_sbs('scan-one',True)
+        with patch('feature.mpc.executable',return_value='mpc-be64.exe'),patch('feature.win.displays',return_value={'B':('Altitude',3840,2160,60)}),patch('feature.win.switch') as switch,patch('feature.mpc.Session') as launch:
+            e=Engine(Mock(spec=[]),Mock(),Mock(),{},feature=f)
+            e.start([dict(type='feature',id='scan-one')],direct=True)
+            e.tick()
+            self.assertEqual(e.phase,'feature')
+            self.assertIn('Titan Side by Side',' '.join(e.log))
+            switch.assert_not_called()
+            launch.assert_called_once()
+    def test_no_setup_needed_for_block_lr(self):
+        from feature import Feature
+        screens={'B':('Altitude',3840,2160,60)}
+        with patch('feature.mpc.executable',return_value='mpc-be64.exe'),patch('feature.win.displays',return_value=screens),patch('feature.win.switch') as switch,patch('feature.mpc.Session') as launch:
+            for direct in (True,False):
+                send=Mock()
+                e=Engine(Mock(spec=['stop']),str,send,{'hue_sync':{'light_sync_switch':'switch.sync'}},feature=Feature(self.lib,Mock()))
+                steps=[dict(type='feature',id='scan-one')]
+                if not direct:steps.insert(0,dict(type='hue_sync',mode='start',settle=0))
+                e.start(steps,direct=direct)
+                e.tick()
+                if not direct:
+                    send.assert_called_once()
+                    e.complete_request(*send.call_args.args[:2],None)
+                    e.tick();e.tick()
+                self.assertEqual(e.phase,'feature',e.message)
+                launch.assert_called_once_with('mpc-be64.exe',Path(self.doc['file']),'B','Altitude')
+                launch.reset_mock()
+                switch.assert_not_called()

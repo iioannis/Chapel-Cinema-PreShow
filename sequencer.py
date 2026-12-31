@@ -252,11 +252,16 @@ class Engine:
             self.phase='next'
         elif kind == 'feature':
             self.current=step['label']
-            self.note(self.feature.prepare(step['id'],manual=step.get('manualDisplay',False))+' · Confirm settings with Continue to play.')
+            confirm=step.get('manualDisplay',False)
+            summary=self.feature.prepare(step['id'],manual=confirm)
             self.phase='confirm_feature'
             self.due=self.clock()+45
-            if self.direct and not step.get('manualDisplay') and not self.feature.pending[0]['stereo']['enabled']:
+            doc=self.feature.pending[0]
+            if not confirm and (doc.get('nativePlayback') is True or (self.direct and not doc['stereo']['enabled'])):
+                self.note(summary)
                 self.continue_step()
+            else:
+                self.note(summary+' · Confirm settings with Continue to play.')
         elif kind == 'video':
             end=self.index
             if hasattr(type(self.player),'play_many') and getattr(self.player,'cfg',{}).get('preview_playlists',True):

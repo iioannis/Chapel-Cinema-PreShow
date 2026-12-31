@@ -133,7 +133,30 @@ class Library:
         if len(data)>12582912 or not data.startswith(b'\xff\xd8'):raise ValueError('No JPEG artwork')
         return data
 
+    def output_file(self,doc):
+        identity=[doc['editionId'],doc.get('sha256'),doc.get('file'),doc['video']['signal'],self.cfg.get('player')]
+        return self.art.base.parent/'PlayerOutputs'/(artwork.digest(json.dumps(identity))+'.json')
+
+    def remember_sbs(self,eid,value):
+        self.adult()
+        doc,_=self._lookup(eid)
+        if not block_order(doc) or type(value) is not bool:raise ValueError('Select a block stereo edition first.')
+        target=self.output_file(doc)
+        self.adult()
+        if value:
+            target.parent.mkdir(exist_ok=True,parents=True)
+            self.art.write(target,b'{"output":"sbs"}')
+        else:target.unlink(missing_ok=True)
+
     def lookup(self,eid):
+        doc,path=self._lookup(eid)
+        if block_order(doc):
+            target=self.output_file(doc)
+            if target.is_file() and target.read_bytes()==b'{"output":"sbs"}':
+                doc=dict(doc,confirmedOutput='sbs',stereo=dict(doc['stereo'],enabled=True))
+        return doc,path
+
+    def _lookup(self,eid):
         if not isinstance(eid,str):raise ValueError('Select a movie')
         if self.token and time.monotonic()>=self.until:self.lock()
         if eid.startswith('scan-'):
@@ -160,7 +183,13 @@ class Library:
         return doc,path
 
 
+def block_order(doc):
+    return {'block_lr':'left eye first','block_rl':'right eye first'}.get(str((doc.get('video') or {}).get('signal','')).lower())
+
 def mode_warning(doc):
+    if block_order(doc):
+        return f"{doc['file']} · block stereo ({block_order(doc)}). MPC-BE handles decoding. Select Side by Side on the Titan only if two views appear side by side."
+
     layout=doc['stereo'].get('layout','unknown')
     signal=doc['video'].get('signal') or 'unspecified'
     reason={'mvc':'MVC needs a compatible decoder. For Titan 3D select a verified Half-SBS edition.',
@@ -168,10 +197,14 @@ def mode_warning(doc):
     return f"{doc.get('file') or doc.get('title')} · layout {layout} · stereo signal {signal}. {reason}"
 
 def description(doc):
+    if doc.get('confirmedOutput')=='sbs':
+        return f"{doc['file']} · block stereo ({block_order(doc)}) · MPC-BE Side by Side confirmed by operator · Keep current display · Titan Side by Side · Glasses on"
+    if doc.get('nativePlayback'):return mode_warning(doc)+' Using the current Windows display mode.'
     p=doc['playback']
     display=p['display']
     player=p['player']
     mode=p['projector']['mode'] or 'Manual review required'
+    if block_order(doc):return mode_warning(doc)
     prompt=[doc['title'],p['preferredProfile'] or 'Unknown layout',
             f"{display['width']} × {display['height']} @ {float(Fraction(display['refreshHz'])):.3f} Hz",
             'Titan '+mode, 'MPC '+player['scaling']+' / '+player['aspectRatio'],
@@ -207,9 +240,8 @@ class Feature:
         doc,path=self.library.lookup(eid)
         p=doc['playback']
         key=p['preferredProfile']
-        if not key or not p['projector']['mode']:
-            if not manual:
-                raise ValueError(mode_warning(doc)+' Choose a compatible edition or enable Manual display on the feature step.')
+        if doc.get('confirmedOutput')=='sbs' or not key or not p['projector']['mode']:
+            doc=dict(doc,nativePlayback=True)
             device,before=mpc.choose(self.cfg)
             return doc,path,mpc.executable(self.cfg),before[1:],device,before,None
         overrides=self.cfg.get('profiles',{}).get(key,{})
@@ -242,9 +274,11 @@ class Feature:
             raise ValueError('Windows active signal differs from requested timing.')
         self.pending=(doc,path,player,target,device,active[0])
         self.deadline=self.clock()+45
+        if doc.get('confirmedOutput')=='sbs':
+            return f"{active[0]} {active[1]} × {active[2]} @ {active[3]:.3f} Hz · "+description(doc)
         if not doc['playback']['preferredProfile'] or not doc['playback']['projector']['mode']:
-            return (mode_warning(doc)+f" Manual display · {active[0]} {active[1]} × {active[2]} @ {active[3]:.3f} Hz. "
-                    "MPC-BE will play the file as-is. Correct 3D is not guaranteed. Stop to cancel.")
+            return (mode_warning(doc)+f" Current display · {active[0]} {active[1]} × {active[2]} @ {active[3]:.3f} Hz. "
+                    "MPC-BE will play the file as-is. Projector 3D mode is manual.")
         return f"{active[0]} {active[1]} × {active[2]} @ {active[3]:.3f} Hz · {player.name} · "+description(doc)
 
     def launch(self):
@@ -252,7 +286,7 @@ class Feature:
         current,source=self.library.lookup(doc['editionId'])
         signal=win.displays().get(device)
         if (self.clock()>=self.deadline or not signal or signal[0]!=name or not signal_ok(signal,target)
-                or current['sha256']!=doc['sha256'] or source!=path):
+                or current.get('confirmedOutput')!=doc.get('confirmedOutput') or current['sha256']!=doc['sha256'] or source!=path):
             raise ValueError('Confirmation expired or signal changed. Repeat the check.')
         self.proc=mpc.Session(player,path,device,name)
         self.started=self.clock()

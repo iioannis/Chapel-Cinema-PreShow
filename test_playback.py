@@ -20,6 +20,7 @@ class Routing(TestCase):
             with self.assertRaises(ValueError):mpc.choose(self.cfg)
     def test_route_steps(self):
         player=mpc.Player(self.cfg);f=Mock();f.prepare.return_value='Ready'
+        f.pending=({'stereo':{'enabled':True}},)
         engine=Engine(player,str,Mock(),{},feature=f)
         with patch.object(mpc.win,'displays',return_value=self.screens):
             engine.start([dict(type='screen',device='A',name='Samsung'),dict(type='feature',id='one')])

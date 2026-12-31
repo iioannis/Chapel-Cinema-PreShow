@@ -14,7 +14,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
-from feature import Feature, Library, settings, description
+from feature import Feature, Library, settings, description, block_order
 from sequencer import Engine, ACTIVE, validate
 from ha_setup import load_bindings, generate
 
@@ -215,15 +215,19 @@ def main():
                 if path=='/api/feature-lock':
                     library.lock()
                     return self.reply({'ok':True})
+                if path=='/api/feature-output':
+                    library.remember_sbs(body['id'],body['sbs'])
+                    return self.reply({'ok':True})
                 if path=='/api/feature-check':
                     doc,_=library.lookup(body.get('id'))
                     summary=description(doc)
                     try:
-                        feature.inspect(doc['editionId'])
-                        check='Ready for operator confirmation'
+                        inspected=feature.inspect(doc['editionId'])[0]
+                        summary=description(inspected)
+                        check='Ready for MPC-BE playback' if inspected.get('nativePlayback') else 'Playback checks passed'
                     except (ValueError,RuntimeError,OSError) as e:
                         check=str(e)
-                    return self.reply(dict(summary=summary,check=check,fallbacks=doc.get('fallbacks',[])))
+                    return self.reply(dict(summary=summary,check=check,block=bool(block_order(doc)),sbs=doc.get('confirmedOutput')=='sbs',fallbacks=doc.get('fallbacks',[])))
                 result = Future()
                 commands.put((path[5:], body, result))
                 try:error = result.result(timeout=15)

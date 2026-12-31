@@ -1,4 +1,4 @@
-# Chapel Cinema PreShow 2.4.1
+# Chapel Cinema PreShow 2.4.3
 
 ## Trailer playlists
 
@@ -39,6 +39,8 @@ Start.cmd uses the existing webhook. Copy the generated Home-Assistant-Sequencer
 
 Alternatively close the original server and run Start-Direct-HA.cmd. Verify the printed URL before entering a Home Assistant long-lived token for this session. Use a trusted connection, preferably HTTPS. No token is written to the project. This mode bypasses the automation for all device cues and requires the same action-bindings.json. The check lists missing entities and states. Switch state is checked after sync commands. Light and script requests confirm service acceptance only. A script can start without the hardware completing the input change. No automatic retries.
 
-## Missing playback profiles
+## Native MPC-BE playback
 
-Failed startup checks leave the order editable. No cues are sent, and Skip cannot advance a failed check. Use Check setup on the selected edition to see its filename, stereo layout and signal. For files you know MPC-BE can play, enable Manual display if profile missing on the feature step or in the poster dialog. PreShow keeps the current signal for unrecognised profiles and asks for confirmation before playback. Earlier cues run before this confirmation. This option does not convert 3D, decode MVC or select a different edition. Use a verified compatible edition when available.
+Files with no recognised projector profile, including block_lr and block_rl, automatically open in MPC-BE on the selected screen using the current Windows mode. This works from the poster wall and in saved shows. No per-movie setup is needed. Earlier device cues still run after startup checks pass. To wait for the operator before launch, select Pause for confirmation before playback. Previously saved manualDisplay checks retain this pause. Recognised custom raster profiles still require the appropriate display signal and confirmation. Access checks, file validation, and the post-film prompt for remaining cues are unchanged.
+
+The optional Remember MPC-BE Side by Side button under Check setup records a reminder for identified block stereo files. It does not change decoder settings or control the projector. Select Side by Side on the Titan only when MPC-BE displays two views side by side.
