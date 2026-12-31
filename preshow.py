@@ -7,7 +7,9 @@ import os
 import queue
 import secrets
 import threading
-import urllib.request
+import sys,getpass
+from ha_client import Home
+from concurrent.futures import Future
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -38,6 +40,13 @@ def main():
     config = json.loads(config_path.read_text(encoding='utf-8-sig'))
     bindings = load_bindings(BASE)
     generate(BASE, config, bindings)
+    ha=Home(config,bindings)
+    if '--direct-ha' in sys.argv:
+        print('Home Assistant server',ha.url)
+        if ha.url.startswith('http://'):print('HTTP is unencrypted. Only use on a trusted local network.')
+        ha.token=getpass.getpass('Home Assistant long-lived token for this session: ').strip()
+        if not ha.token:raise SystemExit('No token entered.')
+        print(ha.check())
     folder = Path(config['preview_folder'])
     try:win.ct.windll.user32.SetProcessDpiAwarenessContext(win.ct.c_void_p(-4))
     except (AttributeError,OSError):pass
@@ -49,6 +58,7 @@ def main():
         left,top,right,bottom=mpc.rectangle(device)
         root.geometry(f'{right-left}x{bottom-top}+0+0')
         root.deiconify()
+        root.lift()
         root.update_idletasks()
         hwnd=win.ct.c_void_p(int(str(root.frame()),0))
         win.ct.windll.user32.SetWindowPos(hwnd,None,left,top,right-left,bottom-top,0x40)
@@ -74,11 +84,7 @@ def main():
             if gen != engine.generation:
                 continue
             try:
-                url = config['home_assistant_url'].rstrip('/') + '/api/webhook/' + config['webhook_id']
-                request = urllib.request.Request(url, data=json.dumps(body).encode(),
-                                                 headers={'Content-Type': 'application/json'})
-                with urllib.request.urlopen(request, timeout=8) as response:
-                    response.read()
+                ha.send(body,lambda: gen==engine.generation and req==engine.request and engine.phase=='sending')
                 events.put((gen, req, None))
             except Exception as error:
                 events.put((gen, req, str(error)))
@@ -89,10 +95,15 @@ def main():
         library.cfg.update(defaults)
         if 'screen_name' not in defaults:library.cfg.pop('screen_name',None)
     def handle(command, body):
-        if command == 'start':
-            engine.start(body.get('steps'))
-        elif command=='direct':
-            engine.start([dict(type='feature',id=body['id'],label='Direct playback')],direct=True)
+        if command in ('start','direct'):
+            if engine.phase in ACTIVE:raise ValueError('Stop the current show first.')
+            direct=command=='direct'
+            steps=[dict(type='feature',id=body['id'],label='Direct playback')] if direct else body.get('steps')
+            cfg=dict(library.cfg)
+            check=Feature(library,lambda:None)
+            check.cfg=cfg
+            probe=Engine(mpc.Player(cfg),engine.resolve,None,bindings,feature=check)
+            engine.begin_check(lambda:probe.start(steps,direct=direct),probe)
         elif command=='screen':
             if engine.phase in ACTIVE:raise ValueError('Stop playback before changing screens')
             cfg=dict(library.cfg)
@@ -106,6 +117,8 @@ def main():
             engine.pause()
         elif command == 'continue':
             engine.continue_step()
+        elif command=='end-playlist':
+            engine.end_playlist()
         elif command == 'skip':
             engine.skip()
         elif command in {'stop', 'cancel'}:
@@ -153,6 +166,9 @@ def main():
                 return self.reply((BASE / 'index.html').read_bytes(), mime='text/html; charset=utf-8')
             if not self.authorized():
                 return self.reply({'error': 'Use the private link in Control-Link.txt.'}, 403)
+            if path=='/api/devices':
+                try:return self.reply(dict(report=ha.check()))
+                except (ValueError,OSError) as exc:return self.reply(dict(error=str(exc)),400)
             if path=='/api/screens':
                 try:
                     screens=win.displays()
@@ -208,12 +224,13 @@ def main():
                     except (ValueError,RuntimeError,OSError) as e:
                         check=str(e)
                     return self.reply(dict(summary=summary,check=check,fallbacks=doc.get('fallbacks',[])))
-                result = queue.Queue(maxsize=1)
+                result = Future()
                 commands.put((path[5:], body, result))
-                error = result.get(timeout=15)
+                try:error = result.result(timeout=15)
+                except TimeoutError:
+                    if result.cancel():return self.reply({'error':'Controller did not pick up command. Command cancelled.'},503)
+                    error=result.result()
                 self.reply({'error': error} if error else {'ok': True}, 400 if error else 200)
-            except queue.Empty:
-                self.reply({'error': 'Controller busy; check status before retrying.'}, 503)
             except (ValueError, TypeError, KeyError, OSError, RuntimeError) as error:
                 self.reply({'error': str(error)}, 400)
 
@@ -229,10 +246,11 @@ def main():
             except queue.Empty:
                 break
             try:
+                if not result.set_running_or_notify_cancel():continue
                 handle(command, body)
-                result.put(None)
+                result.set_result(None)
             except Exception as error:
-                result.put(str(error))
+                result.set_result(str(error))
         while not events.empty():
             engine.complete_request(*events.get_nowait())
         engine.tick()
@@ -240,7 +258,13 @@ def main():
         if engine.phase=='error':root.withdraw()
         snapshot = engine.snapshot()
         snapshot['screen']=library.cfg.get('display','')
-        root.after(100, tick)
+    def pump():
+        try:tick()
+        except Exception as exc:
+            print('Controller loop error',exc)
+            engine.phase='error'
+            engine.note('Controller loop error — '+str(exc))
+        finally:root.after(100,pump)
 
     def stop():
         engine.stop()
@@ -250,13 +274,13 @@ def main():
     link = f"http://{config['pc_ip']}:{config['port']}/#token={token}"
     (BASE / 'Control-Link.txt').write_text(link + '\n', encoding='utf-8')
     print('\nCinema sequencer: ' + link)
-    print('IMPORTANT: replace the old pre-show automation with Home-Assistant-Sequencer.yaml.')
+    if not ha.token:print('IMPORTANT: replace the old pre-show automation with Home-Assistant-Sequencer.yaml.')
     print('Existing config.json preserved. No automatic start/finish/cancel lighting cues.\n')
     if config['listen'] in ('0.0.0.0','','127.0.0.1','localhost'):
         webbrowser.open(f"http://127.0.0.1:{config['port']}/#token={token}")
     else:
         webbrowser.open(link)
-    tick()
+    pump()
     try:
         root.mainloop()
     finally:

@@ -5,7 +5,7 @@ import math
 import time
 
 KINDS = {'screen', 'feature', 'video', 'lights', 'wait', 'manual', 'projector', 'trinnov', 'xbox', 'hue_sync'}
-ACTIVE = {'feature','confirm_feature', 'next', 'playing', 'paused', 'waiting', 'waiting_paused', 'manual', 'sending', 'error'}
+ACTIVE = {'checking','feature','confirm_feature', 'next', 'playing', 'paused', 'waiting', 'waiting_paused', 'manual', 'sending', 'error'}
 
 
 def number(value, low, high, name):
@@ -95,6 +95,7 @@ class Engine:
         self.bindings, self.clock = bindings, clock
         self.steps, self.log = [], []
         self.phase, self.message, self.current = 'idle', 'Build a running order.', ''
+        self.reel=None
         self.index, self.generation, self.request = -1, 0, 0
         self.due, self.remaining, self.started = 0, 0, 0
 
@@ -104,10 +105,26 @@ class Engine:
         self.log = self.log[-100:]
 
     def snapshot(self):
-        return dict(phase=self.phase, message=self.message, current=self.current,
+        return dict(playlist=bool(self.reel),phase=self.phase, message=self.message, current=self.current,
                     position=self.index + 1, count=len(self.steps), log=list(self.log),
                     remaining=max(0, round(self.due-self.clock(), 1)) if self.phase in ('waiting','confirm_feature') else self.remaining,
                     elapsed=self.player.elapsed(), duration=self.player.duration())
+
+    def begin_check(self,run,probe):
+        import threading
+        from concurrent.futures import Future
+        if self.phase in ACTIVE:raise ValueError('Stop the current show first.')
+        self.generation+=1
+        self.steps,self.index,self.current,self.log=[], -1,'',[]
+        self.phase='checking'
+        self.note('Checking playback screen, files and feature metadata… Stop cancels.')
+        self.check=task=Future()
+        def work():
+            try:
+                run()
+                task.set_result(probe)
+            except Exception as exc:task.set_exception(exc)
+        threading.Thread(target=work,daemon=True).start()
 
     def start(self, steps, direct=False):
         if self.phase in ACTIVE:
@@ -137,13 +154,21 @@ class Engine:
                 raise
 
     def stop(self):
+        self.reel=None
         self.cleanup()
         self.generation += 1
         self.player.stop()
         self.phase, self.due, self.current = 'stopped', 0, ''
         self.note('Stopped. Lighting left unchanged; already sent device commands cannot be recalled.')
 
+    def end_playlist(self):
+        if not self.reel or self.phase not in ('playing','paused'):raise ValueError('No active playlist')
+        self.advance()
+
     def advance(self):
+        if self.reel:
+            self.index=self.reel[1]
+            self.reel=None
         self.cleanup()
         self.player.stop()
         self.phase, self.due = 'next', 0
@@ -184,8 +209,16 @@ class Engine:
     def skip(self):
         if self.phase in ('feature','confirm_feature'):
             raise ValueError('Use Stop to cancel the feature.')
-        if self.phase == 'sending':
+        if self.phase in ('sending','checking'):
             raise ValueError('Wait for the current request to return, or Stop.')
+        if self.reel and self.phase in ('playing','paused'):
+            if self.index==self.reel[1]:
+                self.advance()
+            else:
+                self.player.next_preview()
+                if self.phase=='paused':self.pause()
+                self.note('Requested Next File in MPC-BE.')
+            return
         if self.phase in ACTIVE:
             self.note('Operator skipped: ' + self.current)
             self.advance()
@@ -223,7 +256,17 @@ class Engine:
             if self.direct and not self.feature.pending[0]['stereo']['enabled']:
                 self.continue_step()
         elif kind == 'video':
-            self.player.play(str(self.resolve(step['file'])))
+            end=self.index
+            if hasattr(type(self.player),'play_many') and getattr(self.player,'cfg',{}).get('preview_playlists',True):
+                while end+1<len(self.steps) and self.steps[end+1]['type']=='video':end+=1
+            if end==self.index:
+                self.player.play(str(self.resolve(step['file'])))
+            else:
+                paths=[str(self.resolve(s['file'])) for s in self.steps[self.index:end+1]]
+                self.player.play_many(paths)
+                self.reel=(self.index,end)
+                self.current=f'Playlist · {len(paths)} previews · steps {self.index+1}–{end+1}'
+                self.note(self.current)
             self.started, self.phase = self.clock(), 'playing'
         elif kind == 'wait':
             self.wait(step['seconds'])
@@ -256,7 +299,13 @@ class Engine:
 
     def tick(self):
         try:
-            if self.phase == 'next':
+            if self.phase=='checking':
+                if not self.check.done():return
+                probe=self.check.result()
+                self.steps,self.direct=probe.steps,probe.direct
+                self.phase='next'
+                self.note('Playback checks passed.')
+            elif self.phase == 'next':
                 self.index += 1
                 if self.index >= len(self.steps):
                     self.index = len(self.steps)-1
@@ -282,6 +331,14 @@ class Engine:
                     self.note('MPC closed. Disable 3D and confirm before remaining cues.')
             elif self.phase == 'playing':
                 status = self.player.status()
+                if self.reel and status=='playing':
+                    offset=self.player.playlist_position()
+                    if offset is not None and 0<=offset<=self.reel[1]-self.reel[0]:
+                        self.index=self.reel[0]+offset
+                        title=self.steps[self.index]['file']
+                        if self.current!=title:
+                            self.current=title
+                            self.note(f'Preview {offset+1} of {self.reel[1]-self.reel[0]+1} · {title}')
                 if status == 'ended':
                     self.advance()
                 elif status in {'error', 'stopped'} or (status in {'opening', 'idle'} and self.clock()-self.started > 30):
@@ -292,5 +349,6 @@ class Engine:
             except Exception:
                 return
             self.player.stop()
-            self.phase = 'error' 
+            self.reel=None
+            self.phase = 'error'
             self.note(str(error) + '. Sequence paused; choose Skip or Stop.')

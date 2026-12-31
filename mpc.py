@@ -1,7 +1,7 @@
-"""One private MPC-BE process per clip. Never move or close other players."""
+"""One private MPC-BE process per uninterrupted preview playlist or feature. Never move or close other players."""
 import ctypes as ct
 from ctypes import wintypes as wt
-import json, struct, subprocess, time
+import tempfile,re,json, struct, subprocess, time
 from pathlib import Path
 import display_modes as win
 
@@ -101,12 +101,32 @@ class Session:
 
     def wait(self,timeout):return self.proc.wait(timeout=timeout)
 
+def write_playlist(path,files):
+    lines=['MPCPLAYLIST']
+    for number,file in enumerate(files,1):
+        name=str(file)
+        if not Path(name).is_absolute() or any(char in name for char in ('\r','\n','\0')):
+            raise ValueError('Unsafe playlist path')
+        lines.extend([f'{number},type,0',f'{number},label,Chapel #{number} - {Path(file).name}',f'{number},filename,{name}'])
+    path.write_bytes(('\r\n'.join(lines)+'\r\n').encode('utf-8-sig'))
+
+def caption_index(caption,files):
+    # The window title varies with MPC-BE settings. Never advance based on a timer.
+    hit=re.match(r'^Chapel #(\d+) - ',caption)
+    if hit and 1<=int(hit[1])<=len(files):return int(hit[1])-1
+    title=caption.casefold().split(' - mpc-be')[0].strip()
+    hits=[i for i,f in enumerate(files) if title in (str(f).casefold(),Path(f).name.casefold(),Path(f).stem.casefold())]
+    return hits[0] if len(hits)==1 else None
+
 class Player:
     def __init__(self,cfg,blackout=None):
         self.cfg=cfg
         self.blackout=blackout
         self.session=None
+        self.temp=None
+        self.files=[]
         self.length=0
+        self.next_read=0
     def select(self,step):
         select(self.cfg,step['device'],step['name'])
     def preflight(self,steps,feature):
@@ -120,18 +140,32 @@ class Player:
             self.cfg.update(saved)
             if 'screen_name' not in saved:self.cfg.pop('screen_name',None)
     def play(self,path):
+        self.play_many([path])
+    def play_many(self,paths):
         self.stop()
+        self.files=list(paths)
+        if not self.files:raise ValueError('Empty preview list')
+        path=self.files[0]
         device,signal=choose(self.cfg)
         player=executable(self.cfg)
         self.length=0
-        try:
-            file=Path(self.cfg['studio_directory'])/'config.json'
-            probe=json.loads(file.read_text(encoding='utf-8-sig'))['tools']['ffprobe']
-            if Path(probe).name.lower()=='ffprobe.exe' and Path(probe).is_file():
-                self.length=int(float(subprocess.check_output([probe,'-v','error','-show_entries','format=duration','-of','csv=p=0',path],timeout=3)))
-        except (KeyError,ValueError,TypeError,OSError,subprocess.SubprocessError):pass
+        if len(self.files)==1:
+            try:
+                file=Path(self.cfg['studio_directory'])/'config.json'
+                probe=json.loads(file.read_text(encoding='utf-8-sig'))['tools']['ffprobe']
+                if Path(probe).name.lower()=='ffprobe.exe' and Path(probe).is_file():
+                    self.length=int(float(subprocess.check_output([probe,'-v','error','-show_entries','format=duration','-of','csv=p=0',path],timeout=3)))
+            except (KeyError,ValueError,TypeError,OSError,subprocess.SubprocessError):pass
         if self.blackout:self.blackout(device)
-        self.session=Session(player,path,device,signal[0])
+        try:
+            if len(self.files)>1:
+                self.temp=tempfile.TemporaryDirectory(prefix='Chapel-',ignore_cleanup_errors=True)
+                path=Path(self.temp.name)/'Trailers.mpcpl'
+                write_playlist(path,self.files)
+            self.session=Session(player,path,device,signal[0])
+        except Exception:
+            self.stop()
+            raise
         self.start=time.monotonic()
         self.paused=None
     def stop(self):
@@ -139,6 +173,24 @@ class Player:
             self.session.terminate()
             self.session.wait(timeout=4)
             self.session=None
+        if self.temp:self.temp.cleanup()
+        self.temp=None
+        self.files=[]
+        self.length=0
+        self.next_read=0
+    def playlist_position(self):
+        if not self.session or not self.session.ready or time.monotonic()<self.next_read:return None
+        self.next_read=time.monotonic()+.45
+        h,_=window(self.session.proc.pid)
+        if not h:return None
+        title=ct.create_unicode_buffer(2048)
+        ct.windll.user32.GetWindowTextW(h,title,len(title))
+        return caption_index(title.value,self.files)
+    def next_preview(self):
+        if not self.session or not self.session.ready:raise ValueError('Wait for MPC-BE to open')
+        h,_=window(self.session.proc.pid)
+        if not h or not ct.windll.user32.PostMessageW(h,0x111,920,0):
+            raise ValueError('MPC-BE could not receive Next File')
     def pause(self,paused):
         self.session.pause(paused)
         if paused:self.paused=time.monotonic()
