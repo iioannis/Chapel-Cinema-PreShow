@@ -6,3 +6,6 @@ running-orders.json
 action-bindings.json
 Control-Link.txt
 Home-Assistant-Sequencer.yaml
+
+playback-screen.json
+playback-screen.tmp

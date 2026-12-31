@@ -1,4 +1,6 @@
-"""Windows show sequencer: VLC/Tk on the UI thread, HTTP on worker threads."""
+"""Windows show sequencer: MPC-BE on the UI thread, HTTP on worker threads."""
+import mpc
+import display_modes as win
 import copy
 import json
 import os
@@ -37,53 +39,27 @@ def main():
     bindings = load_bindings(BASE)
     generate(BASE, config, bindings)
     folder = Path(config['preview_folder'])
-    vlc_dir = Path(config['vlc_directory'])
-    os.environ['PATH'] = str(vlc_dir) + os.pathsep + os.environ.get('PATH', '')
-    os.environ['VLC_PLUGIN_PATH'] = str(vlc_dir / 'plugins')
-    dll_handle = os.add_dll_directory(str(vlc_dir)) if os.name == 'nt' else None
-    import vlc
-    root = tk.Tk()
-    root.title('Chapel Cinema — Escape stops sequence')
-    root.configure(bg='black')
-    root.attributes('-fullscreen', True)
-    canvas = tk.Frame(root, bg='black', cursor='none')
-    canvas.pack(fill='both', expand=True)
-    root.update()
+    try:win.ct.windll.user32.SetProcessDpiAwarenessContext(win.ct.c_void_p(-4))
+    except (AttributeError,OSError):pass
+    root=tk.Tk()
     root.withdraw()
-    instance = vlc.Instance('--no-video-title-show', '--no-osd')
-    media_player = instance.media_player_new()
-    media_player.set_hwnd(canvas.winfo_id())
-    media_player.video_set_mouse_input(False)
-    media_player.video_set_key_input(False)
-
-    class Player:
-        def play(self, path):
-            self.stop()
-            media = instance.media_new_path(path)
-            media_player.set_media(media)
-            media.release()
-            root.deiconify()
-            root.attributes('-fullscreen', True)
-            root.lift()
-            if media_player.play() == -1:
-                raise RuntimeError('VLC could not play this file')
-        def stop(self):
-            media_player.stop()
-        def pause(self, paused):
-            media_player.set_pause(int(paused))
-        def status(self):
-            return {vlc.State.Ended: 'ended', vlc.State.Error: 'error',
-                    vlc.State.Stopped: 'stopped', vlc.State.Opening: 'opening',
-                    vlc.State.NothingSpecial: 'idle'}.get(media_player.get_state(), 'playing')
-        def elapsed(self):
-            return max(0, media_player.get_time() // 1000)
-        def duration(self):
-            return max(0, media_player.get_length() // 1000)
-
+    root.configure(bg='black',cursor='none')
+    root.overrideredirect(True)
+    def blackout(device):
+        left,top,right,bottom=mpc.rectangle(device)
+        root.geometry(f'{right-left}x{bottom-top}+0+0')
+        root.deiconify()
+        root.update_idletasks()
+        hwnd=win.ct.c_void_p(int(str(root.frame()),0))
+        win.ct.windll.user32.SetWindowPos(hwnd,None,left,top,right-left,bottom-top,0x40)
     commands, jobs, events = queue.Queue(), queue.Queue(), queue.Queue()
     library = Library(settings())
+    selection=BASE/'playback-screen.json'
+    if selection.exists():
+        saved=json.loads(selection.read_text(encoding='utf-8'))
+        library.cfg.update(display=saved['device'],screen_name=saved['name'])
     feature = Feature(library,root.withdraw)
-    engine = Engine(Player(), lambda name: resolve_video(folder, name),
+    engine = Engine(mpc.Player(library.cfg,blackout), lambda name: resolve_video(folder, name),
                     lambda gen, req, body: jobs.put((gen, req, body)), bindings,feature=feature)
     snapshot = engine.snapshot()
     token = config['control_token']
@@ -108,9 +84,24 @@ def main():
                 events.put((gen, req, str(error)))
     threading.Thread(target=worker, daemon=True).start()
 
+    defaults=dict(library.cfg)
+    def reset_screen():
+        library.cfg.update(defaults)
+        if 'screen_name' not in defaults:library.cfg.pop('screen_name',None)
     def handle(command, body):
         if command == 'start':
             engine.start(body.get('steps'))
+        elif command=='direct':
+            engine.start([dict(type='feature',id=body['id'],label='Direct playback')],direct=True)
+        elif command=='screen':
+            if engine.phase in ACTIVE:raise ValueError('Stop playback before changing screens')
+            cfg=dict(library.cfg)
+            mpc.select(cfg,body['device'],body['name'])
+            temp=selection.with_suffix('.tmp')
+            temp.write_text(json.dumps(dict(device=body['device'],name=body['name'])),encoding='utf-8')
+            temp.replace(selection)
+            library.cfg.update(cfg)
+            defaults.update(cfg)
         elif command == 'pause':
             engine.pause()
         elif command == 'continue':
@@ -156,10 +147,19 @@ def main():
             return secrets.compare_digest(self.headers.get('X-Cinema-Token', ''), token)
         def do_GET(self):
             path = urlsplit(self.path).path
+            if path in ('/wall.js','/wall.css'):
+                return self.reply((BASE/path[1:]).read_bytes(),mime='text/javascript' if path.endswith('.js') else 'text/css')
             if path == '/':
                 return self.reply((BASE / 'index.html').read_bytes(), mime='text/html; charset=utf-8')
             if not self.authorized():
                 return self.reply({'error': 'Use the private link in Control-Link.txt.'}, 403)
+            if path=='/api/screens':
+                try:
+                    screens=win.displays()
+                    try:chosen=mpc.choose(library.cfg,screens)[0]
+                    except ValueError:chosen=None
+                    return self.reply(dict(selected=chosen,screens=[dict(device=k,name=v[0],width=v[1],height=v[2],hz=v[3]) for k,v in screens.items()]))
+                except (ValueError,OSError,RuntimeError) as err:return self.reply(dict(error=str(err)),400)
             if path == '/api/state':
                 return self.reply(dict(snapshot,adultUnlocked=bool(library.token)))
             if path == '/api/catalog':
@@ -191,6 +191,8 @@ def main():
                         return self.reply({'error':'Unlock on cinema PC'},403)
                     library.unlock(body['pin'])
                     return self.reply({'ok':True})
+                if path=='/api/poster':
+                    return self.reply(library.poster(body['id'],body['audience']),mime='image/jpeg')
                 if path=='/api/features':
                     return self.reply(library.list(body.get('audience','auto'),body.get('poll') is True))
                 if path=='/api/feature-lock':
@@ -233,7 +235,10 @@ def main():
         while not events.empty():
             engine.complete_request(*events.get_nowait())
         engine.tick()
+        if engine.phase not in ACTIVE:reset_screen()
+        if engine.phase=='error':root.withdraw()
         snapshot = engine.snapshot()
+        snapshot['screen']=library.cfg.get('display','')
         root.after(100, tick)
 
     def stop():
@@ -254,7 +259,7 @@ def main():
     try:
         root.mainloop()
     finally:
-        feature.close()
+        engine.stop()
 
 
 if __name__ == '__main__':

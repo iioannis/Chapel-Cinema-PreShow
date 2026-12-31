@@ -2,8 +2,6 @@
 cd /d "%~dp0"
 py -3 -m venv .venv
 if errorlevel 1 goto fail
-.venv\Scripts\python.exe -m pip install python-vlc==3.0.21203
-if errorlevel 1 goto fail
 echo Installation complete. Open Start.cmd next.
 pause
 exit /b 0

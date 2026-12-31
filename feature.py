@@ -2,7 +2,7 @@
 from fractions import Fraction
 import json
 from pathlib import Path
-import subprocess
+import mpc
 import time
 import urllib.error
 import urllib.request
@@ -54,6 +54,9 @@ class Library:
               {'Content-Type':'application/json','X-Cinema':self.token})
         try:
             with urllib.request.urlopen(req,timeout=4) as response:
+                if action=='poster':
+                    if response.headers.get_content_type()!='image/jpeg':raise ValueError('No artwork')
+                    return response.read(12582913)
                 return json.load(response)
         except urllib.error.HTTPError as err:
             try: message=json.load(err).get('error')
@@ -89,6 +92,31 @@ class Library:
             if adult:self.lock()
             raise
         return dict(viewer=who,unlocked=bool(self.token),expires=max(0,int(self.until-time.monotonic())),editions=rows)
+
+    def poster(self,eid,audience):
+        if not isinstance(eid,str):raise ValueError('Missing edition')
+        adult=audience=='adult'
+        if adult:self.adult()
+        if eid.startswith('scan-'):
+            if not adult:raise ValueError('Unavailable')
+            entry=next((x for x in self.entries if x['id']==eid),None)
+            if not entry:raise ValueError('Refresh films')
+            movie=Path(entry['path'])
+            folder=movie.parent.parent if entry['kind']=='Mastered' else movie.parent
+            data=b''
+            posters=Path(self.cfg.get('poster_directory',r'K:\Posters')).resolve()
+            candidates=[folder/'poster.jpg',folder/'folder.jpg',movie.with_suffix('.jpg')]
+            for label in (entry['title'],folder.name,movie.stem):
+                if label and Path(label).name==label and ':' not in label:candidates.append(posters/(label+'.jpg'))
+            for p in candidates:
+                if p.is_file() and not p.is_symlink() and (p.resolve().is_relative_to(self.scan.root) or p.resolve().parent==posters) and p.stat().st_size<=12582912:
+                    data=p.read_bytes()
+                    break
+        else:
+            data=self.post('poster',id=eid,profile='Ioannis' if adult else 'Genevieve')
+        if adult:self.adult()
+        if len(data)>12582912 or not data.startswith(b'\xff\xd8'):raise ValueError('No JPEG artwork')
+        return data
 
     def lookup(self,eid):
         if not isinstance(eid,str):raise ValueError('Select a movie')
@@ -160,19 +188,15 @@ class Feature:
         if not key or p['projector']['mode'] is None:
             raise ValueError('Missing compatible playback mode. Choose another edition.')
         overrides=self.cfg.get('profiles',{}).get(key,{})
-        player=Path(overrides.get('player') or self.cfg['player'])
-        if not player.is_absolute() or player.name.lower() not in ('mpc-be.exe','mpc-be64.exe','mpc-hc.exe','mpc-hc64.exe') or not player.is_file():
-            raise ValueError('Set an installed MPC executable in feature-settings.json.')
+        player=mpc.executable(self.cfg,overrides.get('player'))
         d=p['display']
         w,h=d['width'],d['height']
         if not d['exactRaster'] and overrides.get('size'):
             w,h=overrides['size']
         target=(w,h,float(Fraction(d['refreshHz'])))
-        needle=self.cfg['display'].strip().lower()
-        screens=[(k,v) for k,v in win.displays().items() if needle and (needle in v[0].lower() or needle==k.lower())]
-        if len(screens)!=1:
-            raise ValueError('Select one active extended projector display in feature-settings.json.')
-        device,before=screens[0]
+        device,before=mpc.choose(self.cfg)
+        if not self.cfg.get('switch_display') and not doc['stereo']['enabled'] and not d['exactRaster']:
+            target=before[1:]
         dm=None
         if not signal_ok(before,target):
             if not self.cfg.get('switch_display',False):
@@ -202,12 +226,12 @@ class Feature:
         if (self.clock()>=self.deadline or not signal or signal[0]!=name or not signal_ok(signal,target)
                 or current['sha256']!=doc['sha256'] or source!=path):
             raise ValueError('Confirmation expired or signal changed. Repeat the check.')
-        self.proc=subprocess.Popen([str(player),str(path),'/new','/fullscreen','/play','/close'])
+        self.proc=mpc.Session(player,path,device,name)
         self.started=self.clock()
         self.pending=None
 
     def close(self):
-        if self.proc is not None and self.proc.poll() is None:
+        if self.proc is not None and self.proc.proc.poll() is None:
             self.proc.terminate()
             self.proc.wait(timeout=4)
         self.proc=self.pending=None

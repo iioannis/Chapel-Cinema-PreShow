@@ -4,7 +4,7 @@ import copy
 import math
 import time
 
-KINDS = {'feature', 'video', 'lights', 'wait', 'manual', 'projector', 'trinnov', 'xbox', 'hue_sync'}
+KINDS = {'screen', 'feature', 'video', 'lights', 'wait', 'manual', 'projector', 'trinnov', 'xbox', 'hue_sync'}
 ACTIVE = {'feature','confirm_feature', 'next', 'playing', 'paused', 'waiting', 'waiting_paused', 'manual', 'sending', 'error'}
 
 
@@ -29,7 +29,12 @@ def validate(steps, resolve, bindings):
         if not isinstance(step, dict) or step.get('type') not in KINDS:
             raise ValueError('Unknown step type')
         kind = step['type']
-        if kind == 'feature':
+        if kind=='screen':
+            if not all(isinstance(step.get(k),str) and len(step[k])<=128 for k in ('device','name')) or not step['device']:
+                raise ValueError('Choose a playback screen')
+            device,name=step['device'],step['name']
+            step.clear();step.update(type=kind,device=device,name=name)
+        elif kind == 'feature':
             if seen_feature or not re.fullmatch('[a-zA-Z0-9_-]{1,96}', str(step.get('id',''))) or not isinstance(step.get('id'),str):
                 raise ValueError('Choose one Studio edition')
             seen_feature = True
@@ -104,16 +109,20 @@ class Engine:
                     remaining=max(0, round(self.due-self.clock(), 1)) if self.phase in ('waiting','confirm_feature') else self.remaining,
                     elapsed=self.player.elapsed(), duration=self.player.duration())
 
-    def start(self, steps):
+    def start(self, steps, direct=False):
         if self.phase in ACTIVE:
             raise ValueError('Stop the current sequence first.')
         validated = validate(steps, self.resolve, self.bindings)
         self.generation += 1
+        self.direct=direct
+        if direct and (len(validated)!=1 or validated[0]['type']!='feature'):raise ValueError('Select one movie')
         for step in validated:
-            if step['type']=='feature':
-                if not self.feature:
-                    raise ValueError('Feature playback unavailable')
-                self.feature.inspect(step['id'])
+            if step['type']=='feature' and not self.feature:raise ValueError('Feature playback unavailable')
+        if hasattr(self.player,'preflight'):
+            self.player.preflight(validated,self.feature)
+        if not any(step['type']=='screen' for step in validated):
+            for step in validated:
+                if step['type']=='feature':self.feature.inspect(step['id'])
         self.steps, self.index, self.log = validated, -1, []
         self.phase = 'next'
         self.note('Sequence started. Only listed steps will run.')
@@ -140,7 +149,10 @@ class Engine:
         self.phase, self.due = 'next', 0
 
     def pause(self):
-        if self.phase == 'playing':
+        if self.phase=='feature':
+            self.feature.proc.pause(not getattr(self.feature.proc,'paused',False))
+            self.feature.proc.paused=not getattr(self.feature.proc,'paused',False)
+        elif self.phase == 'playing':
             self.player.pause(True)
             self.phase = 'paused'
         elif self.phase == 'paused':
@@ -199,11 +211,17 @@ class Engine:
         kind = step['type']
         self.current = step.get('file') or step.get('profile') or step.get('choice') or kind.title()
         self.note(f'Step {self.index+1}: {self.current}')
-        if kind == 'feature':
+        if kind=='screen':
+            self.player.select(step)
+            self.note('Playback screen · '+step['name'])
+            self.phase='next'
+        elif kind == 'feature':
             self.current=step['label']
             self.note(self.feature.prepare(step['id'])+' · Confirm settings with Continue to play.')
             self.phase='confirm_feature'
             self.due=self.clock()+45
+            if self.direct and not self.feature.pending[0]['stereo']['enabled']:
+                self.continue_step()
         elif kind == 'video':
             self.player.play(str(self.resolve(step['file'])))
             self.started, self.phase = self.clock(), 'playing'
@@ -256,6 +274,10 @@ class Engine:
                     self.cleanup()
                     if code or self.feature.clock()-self.feature.started<2:
                         raise ValueError('MPC exited unexpectedly')
+                    if self.direct:
+                        self.phase='finished'
+                        self.note('Playback finished. Check projector 3D mode.')
+                        return
                     self.phase='manual'
                     self.note('MPC closed. Disable 3D and confirm before remaining cues.')
             elif self.phase == 'playing':

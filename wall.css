@@ -1,0 +1,43 @@
+[hidden]{display:none!important}
+#routeBar{margin:16px 0}#routeBar select{max-width:100%}#routeBar label{color:#b0b9ae}
+#wallNav,#wallFoot,#wallState{display:none}
+#results button{position:relative}
+#results .cover{display:block;position:relative;overflow:hidden;aspect-ratio:2/3;width:76px;background:linear-gradient(155deg,hsl(var(--h) 40% 32%),#142031 60%,#080d18);border-radius:4px}
+.cover img,.cover .letter{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.cover .letter{display:grid;place-items:center;opacity:.34;font:italic 3rem Georgia}
+.cover .fallback{position:absolute;bottom:8%;text-align:center;left:5%;width:90%;font:normal clamp(15px,1.45vw,32px) Georgia;overflow-wrap:anywhere}
+body:not(.wall) .cover .fallback{display:none}
+body:not(.wall) #results button{padding-left:107px;min-height:145px}
+body:not(.wall) #results .cover{position:absolute;top:14px;left:14px}
+body.wall{--gold:#edca89;background:radial-gradient(ellipse at 30% 0%,#1d3348,#090e17 66%);background-attachment:fixed;color:#fff}
+.wall main{padding:0 3vw 142px;max-width:none}
+.wall main>:not(#films):not(#wallNav):not(#wallFoot):not(#wallState):not(#routeBar){display:none}
+.wall #wallNav,.wall #wallFoot,.wall #wallState{display:flex;align-items:center;gap:14px}
+.wall #wallNav{padding:20px 0 12px;flex-wrap:wrap}
+#wallNav strong{font:normal clamp(22px,2.1vw,46px) Georgia;color:var(--gold);margin-right:auto;letter-spacing:.04em}
+.wall #films{padding:0;background:none;border:0;margin:0}
+.wall #films h2,.wall #selectedFilm,.wall #films>.toolbar:last-of-type,.wall #report,.wall #routeBar,.wall .facets,.wall #films>.toolbar,.wall #access{display:none}
+.wall.filters #films>.toolbar:first-child,.wall.filters #routeBar{display:flex}
+.wall.filters .facets{display:grid}
+.wall.filters #access,.wall #access.problem{display:block}
+.wall button,.wall select,.wall input,#detail button{border:1px solid #ffffff30;color:#f6f7fc;background:#182535;border-radius:6px}
+.wall button:focus-visible,.wall input:focus-visible,.wall select:focus-visible,#detail button:focus-visible{outline:3px solid var(--gold,#efc882);outline-offset:3px}
+.wall #filmCount,.wall #wallState{margin:6px 0;color:#b9c9de;font-size:clamp(13px,1vw,23px)}
+.wall #results{display:grid;grid-template-columns:repeat(auto-fill,minmax(clamp(132px,12vw,330px),1fr));gap:1vw;max-height:none;overflow:visible;padding:18px 0}
+.wall #results button{border:0;padding:0;gap:0;box-shadow:0 10px 24px #0007;transition:transform .16s;scroll-margin:80px 0 156px}
+.wall #results .cover{width:100%;border-radius:6px}
+.wall #results .letter{font-size:clamp(80px,10vw,240px)}
+.wall #results button:is(:hover,:focus){z-index:2;outline:solid 3px var(--gold);outline-offset:3px;transform:scale(1.055)}
+.wall #results button>:not(.cover){display:none}
+.wall #results button>.badge{display:block;position:absolute;top:7px;left:7px;background:#08121fe8;color:white;border:0;padding:.3em .55em;font-size:clamp(10px,.75vw,18px)}
+#wallFoot{position:fixed;inset:auto 0 0;background:#08111ff7;z-index:4;padding:18px 3vw;box-shadow:0 -16px 36px #07111ebb;border-top:1px solid #cfe4ff1c}
+#wallFoot div{min-width:0;flex:1}
+#wallFoot strong{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:normal clamp(20px,2.1vw,48px) Georgia}
+#wallFoot small,#detailInfo,#padHint{color:#c6d6e8;font-size:clamp(12px,1vw,22px)}
+#detail{background:#101d2c;color:white;border:1px solid #d5e9ff3a;border-radius:16px;padding:3vw;width:min(760px,90vw);overflow-wrap:anywhere}
+#detail::backdrop{background:#030712de;backdrop-filter:blur(8px)}
+#detail h2{font:normal clamp(26px,3vw,54px) Georgia;margin-bottom:12px}
+#detail #playNow,.wall #confirmNow{background:#efcc8e;color:#171c26;font-weight:700}
+#detailPlot{max-height:30vh;overflow:auto;color:#d9e3f0}
+#detailError,#screenError{color:#ffbfa2}
+@media(max-width:760px){.wall #results{gap:14px;grid-template-columns:repeat(auto-fill,minmax(112px,1fr))}#padHint{display:none}.wall #wallNav{gap:6px}#wallNav strong{width:100%}.wall #wallFoot{padding:12px;flex-wrap:wrap}}

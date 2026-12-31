@@ -1,6 +1,6 @@
 # Chapel Cinema — configurable show sequencer
 
-This upgrade replaces the preview-only queue with an ordered list of videos and configurable actions. It uses your existing Windows VLC installation, Start.cmd, config.json, port 8081 and private control link. It does not modify Caddy or CinemaKiosks.
+This upgrade replaces the preview-only queue with an ordered list of videos and configurable actions. It uses your existing Windows MPC-BE installation, Start.cmd, config.json, port 8081 and private control link. It does not modify Caddy or CinemaKiosks.
 
 ## Install
 
@@ -14,13 +14,13 @@ This upgrade replaces the preview-only queue with an ordered list of videos and 
 8. Refresh the preview control page. Existing selected videos from the same browser are imported as video-only steps; no hidden lighting is attached. Use **Add pre-show lighting around order** if you want the previous behaviour as editable steps.
 9. First test a short sequence: lights both 70%, fade 2 seconds; wait 3 seconds; lights both 10%, fade 2 seconds. Confirm the actual lights respond and check the Home Assistant automation trace if not.
 
-The utility requires Python 3.10+ and python-vlc, as before. No new runtime packages are required. The included test file uses PyYAML for one developer test; users do not need to install it to run the utility.
+The utility requires Python 3.11+ with Tk. No new runtime packages are required. The included test file uses PyYAML for one developer test; users do not need to install it to run the utility.
 
 ## Build a show
 
 Available Previews and Available Actions sit side by side. Click **+ Add** and edit the settings directly on the new step. Move steps up/down, duplicate, or remove them. Repeated copies of the same video and action are allowed. Each occurrence has its own configuration.
 
-- **Video:** selected file from your existing preview folder, including its subfolders. VLC waits for actual playback completion; there are no manually entered video durations.
+- **Video:** selected file from your existing preview folder, including its subfolders. MPC-BE waits for actual playback completion; there are no manually entered video durations.
 - **Dim / colour lights:** sconces, riser, or both; brightness 0–100%; fade 0–300 seconds; keep existing colour, white temperature, yellow, or custom hue/saturation. Brightness 0 uses light.turn_off with a transition. “Wait for fade” waits for the requested duration after sending; uncheck it to begin the next step while the fade continues. Support for transitions/colour depends on the actual light integration.
 - **Wait:** configurable seconds, independent of every other step.
 - **Manual cue:** custom instruction; the sequence waits until you press Continue.
@@ -74,20 +74,19 @@ Scripts are launched using script.turn_on. That does not wait for script complet
 - Pause/Resume pauses video playback or freezes the remaining wait time. It cannot pause a physical fade already sent to Hue.
 - Continue completes a manual step. Manual Trinnov/Xbox steps expect you to confirm readiness; their automated settle time is not applied.
 - Skip stops the current video or ends the current wait/manual/error step and advances. It cannot undo lighting or device actions already sent. Skip is disabled while a network request is in flight; Stop remains available.
-- Stop cancels further steps, stops VLC and dismisses the black screen. Lights stay as they are. There is no hidden restore-dim cue.
+- Stop cancels further steps, stops MPC-BE and dismisses the black screen. Lights stay as they are. There is no hidden restore-dim cue.
 - Escape on the video window also stops. Closing the command window exits the utility.
 - A failed video or failed HTTP request halts the order with an error. Check actual device state, then Skip or Stop. There is no automatic retry or hidden final fade.
 - The black fullscreen output remains after a video and after completion until dismissed. Non-video steps before the first video do not force the video window open.
 - Home Assistant webhook HTTP success proves request delivery only. It does NOT prove the automation is installed, that an action succeeded, or that a physical device completed its change. Check traces and actual lights during setup.
 - An in-flight network request or an already queued HA script cannot be recalled on Stop. Late replies cannot restart the stopped sequence.
 - Hue Sync or motion automations may override your lighting; coordinate them with your cinema setup.
-- The player is still VLC, not MPC/madVR. Movie libraries, native Blu-ray 3D playback and projector protocol control are not introduced by this upgrade.
 
 ## Validation performed
 
 13 automated engine/integration-generation tests passed: video end sequencing, fade timing, nonblocking fades, pause/resume waits, manual/simulated steps, mapped scripts, stale responses after Stop, network failure, playback failure, sequence snapshot, invalid settings and path traversal, and generated YAML parsing. Python compilation and JavaScript syntax checks passed.
 
-Live Windows VLC, your Home Assistant devices, and a rendered browser smoke test have not been verified in this environment. Test a short lighting/video sequence before a screening.
+Live Windows MPC-BE, your Home Assistant devices, and a rendered browser smoke test have not been verified in this environment. Test a short lighting/video sequence before a screening.
 
 
 ## Hue Sync action (new)
