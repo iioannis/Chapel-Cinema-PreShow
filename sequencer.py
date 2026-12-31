@@ -1,10 +1,11 @@
+import re
 """Validated, clock-driven show engine. No GUI or network dependencies."""
 import copy
 import math
 import time
 
-KINDS = {'video', 'lights', 'wait', 'manual', 'projector', 'trinnov', 'xbox', 'hue_sync'}
-ACTIVE = {'next', 'playing', 'paused', 'waiting', 'waiting_paused', 'manual', 'sending', 'error'}
+KINDS = {'feature', 'video', 'lights', 'wait', 'manual', 'projector', 'trinnov', 'xbox', 'hue_sync'}
+ACTIVE = {'feature','confirm_feature', 'next', 'playing', 'paused', 'waiting', 'waiting_paused', 'manual', 'sending', 'error'}
 
 
 def number(value, low, high, name):
@@ -23,11 +24,19 @@ def validate(steps, resolve, bindings):
     if not isinstance(steps, list) or not 1 <= len(steps) <= 200:
         raise ValueError('Add between 1 and 200 steps.')
     result = copy.deepcopy(steps)
+    seen_feature = False
     for step in result:
         if not isinstance(step, dict) or step.get('type') not in KINDS:
             raise ValueError('Unknown step type')
         kind = step['type']
-        if kind == 'video':
+        if kind == 'feature':
+            if seen_feature or not re.fullmatch('[a-zA-Z0-9_-]{1,96}', str(step.get('id',''))) or not isinstance(step.get('id'),str):
+                raise ValueError('Choose one Studio edition')
+            seen_feature = True
+            eid, label = step['id'], str(step.get('label','Feature'))[:240]
+            step.clear()
+            step.update(type='feature', id=eid, label=label)
+        elif kind == 'video':
             resolve(step.get('file', ''))
         elif kind == 'lights':
             if step.get('target') not in {'sconces', 'riser', 'both'}:
@@ -75,7 +84,8 @@ def validate(steps, resolve, bindings):
 
 
 class Engine:
-    def __init__(self, player, resolve, send, bindings, clock=time.monotonic):
+    def __init__(self, player, resolve, send, bindings, clock=time.monotonic, feature=None):
+        self.feature = feature
         self.player, self.resolve, self.send = player, resolve, send
         self.bindings, self.clock = bindings, clock
         self.steps, self.log = [], []
@@ -91,7 +101,7 @@ class Engine:
     def snapshot(self):
         return dict(phase=self.phase, message=self.message, current=self.current,
                     position=self.index + 1, count=len(self.steps), log=list(self.log),
-                    remaining=max(0, round(self.due-self.clock(), 1)) if self.phase == 'waiting' else self.remaining,
+                    remaining=max(0, round(self.due-self.clock(), 1)) if self.phase in ('waiting','confirm_feature') else self.remaining,
                     elapsed=self.player.elapsed(), duration=self.player.duration())
 
     def start(self, steps):
@@ -99,17 +109,33 @@ class Engine:
             raise ValueError('Stop the current sequence first.')
         validated = validate(steps, self.resolve, self.bindings)
         self.generation += 1
+        for step in validated:
+            if step['type']=='feature':
+                if not self.feature:
+                    raise ValueError('Feature playback unavailable')
+                self.feature.inspect(step['id'])
         self.steps, self.index, self.log = validated, -1, []
         self.phase = 'next'
         self.note('Sequence started. Only listed steps will run.')
 
+    def cleanup(self):
+        if self.feature:
+            try:
+                self.feature.close()
+            except Exception as error:
+                self.phase='error'
+                self.note(str(error))
+                raise
+
     def stop(self):
+        self.cleanup()
         self.generation += 1
         self.player.stop()
         self.phase, self.due, self.current = 'stopped', 0, ''
         self.note('Stopped. Lighting left unchanged; already sent device commands cannot be recalled.')
 
     def advance(self):
+        self.cleanup()
         self.player.stop()
         self.phase, self.due = 'next', 0
 
@@ -129,11 +155,23 @@ class Engine:
             self.phase = 'waiting'
 
     def continue_step(self):
+        if self.phase=='confirm_feature':
+            try:
+                self.feature.launch()
+                self.phase='feature'
+                self.note('Feature running. Use MPC for pause and resume.')
+            except Exception as error:
+                self.phase='error'
+                self.note(str(error))
+                self.cleanup()
+            return
         if self.phase == 'manual':
             self.note('Manual step confirmed by operator.')
             self.advance()
 
     def skip(self):
+        if self.phase in ('feature','confirm_feature'):
+            raise ValueError('Use Stop to cancel the feature.')
         if self.phase == 'sending':
             raise ValueError('Wait for the current request to return, or Stop.')
         if self.phase in ACTIVE:
@@ -161,7 +199,12 @@ class Engine:
         kind = step['type']
         self.current = step.get('file') or step.get('profile') or step.get('choice') or kind.title()
         self.note(f'Step {self.index+1}: {self.current}')
-        if kind == 'video':
+        if kind == 'feature':
+            self.current=step['label']
+            self.note(self.feature.prepare(step['id'])+' · Confirm settings with Continue to play.')
+            self.phase='confirm_feature'
+            self.due=self.clock()+45
+        elif kind == 'video':
             self.player.play(str(self.resolve(step['file'])))
             self.started, self.phase = self.clock(), 'playing'
         elif kind == 'wait':
@@ -205,6 +248,16 @@ class Engine:
                     self.run_step()
             elif self.phase == 'waiting' and self.clock() >= self.due:
                 self.advance()
+            elif self.phase=='confirm_feature' and self.clock()>=self.due:
+                raise ValueError('Feature confirmation expired')
+            elif self.phase=='feature':
+                code=self.feature.proc.poll()
+                if code is not None:
+                    self.cleanup()
+                    if code or self.feature.clock()-self.feature.started<2:
+                        raise ValueError('MPC exited unexpectedly')
+                    self.phase='manual'
+                    self.note('MPC closed. Disable 3D and confirm before remaining cues.')
             elif self.phase == 'playing':
                 status = self.player.status()
                 if status == 'ended':
@@ -212,6 +265,10 @@ class Engine:
                 elif status in {'error', 'stopped'} or (status in {'opening', 'idle'} and self.clock()-self.started > 30):
                     raise RuntimeError('Video failed or stopped unexpectedly')
         except Exception as error:
+            try:
+                self.cleanup()
+            except Exception:
+                return
             self.player.stop()
-            self.phase = 'error'
+            self.phase = 'error' 
             self.note(str(error) + '. Sequence paused; choose Skip or Stop.')

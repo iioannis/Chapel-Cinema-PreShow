@@ -1,0 +1,234 @@
+"""Verified handoff to an operator-configured cinema player."""
+from fractions import Fraction
+import json
+from pathlib import Path
+import subprocess
+import time
+import urllib.error
+import urllib.request
+import display_modes as win
+import film_index
+
+BASE = Path(__file__).resolve().parent
+SETTINGS = BASE/'feature-settings.json'
+
+
+def settings():
+    path = SETTINGS if SETTINGS.exists() else BASE/'feature-settings.example.json'
+    return json.loads(path.read_text(encoding='utf-8-sig'))
+
+
+class Library:
+    def __init__(self, cfg):
+        self.cfg=cfg
+        self.token=''
+        self.scan=film_index.Scan(cfg)
+        self.entries=[]
+        self.until=0
+
+    def unlock(self,pin):
+        token=self.post('unlock',pin=pin)['token']
+        if not token:raise ValueError('Set a Studio parent PIN first.')
+        self.token=token
+        self.until=time.monotonic()+3590
+
+    def lock(self):
+        self.scan.clear()
+        self.token=''
+        self.until=0
+        self.entries=[]
+
+    def adult(self):
+        if not self.token or time.monotonic()>=self.until:
+            self.lock()
+            raise ValueError('Run Unlock-Features.cmd on the cinema PC for adult access.')
+
+
+    def post(self, action, **body):
+        endpoint='viewer' if action!='unlock' else 'unlock'
+        if endpoint=='viewer':
+            body.update(action=action,device='Titan')
+            body.setdefault('profile','Ioannis' if self.token else 'Genevieve')
+        url=f"http://127.0.0.1:{int(self.cfg.get('studio_port',8766))}/api/{endpoint}"
+        req=urllib.request.Request(url,json.dumps(body).encode(),
+              {'Content-Type':'application/json','X-Cinema':self.token})
+        try:
+            with urllib.request.urlopen(req,timeout=4) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as err:
+            try: message=json.load(err).get('error')
+            except ValueError: message=None
+            raise ValueError(message or 'Studio refused the request') from None
+        except OSError:
+            raise ValueError('Start Cinema Mastering Studio v1.8.0 on this PC.') from None
+
+    def scanned(self):
+        self.adult()
+        req=urllib.request.Request(f"http://127.0.0.1:{int(self.cfg.get('studio_port',8766))}/api/movies",
+                                    headers={'X-Cinema':self.token})
+        try:
+            with urllib.request.urlopen(req,timeout=12) as res:
+                return list(film_index.candidates(json.load(res)['movies'],self.scan.root))
+        except OSError:
+            raise ValueError('Cannot read Studio scan. Check Studio and unlock again.') from None
+
+    def list(self,audience='auto',poll=False):
+        if self.token and time.monotonic()>=self.until:self.lock()
+        if audience=='auto':audience='adult' if self.token else 'kids'
+        if audience not in ('adult','kids'):raise ValueError('Choose an audience')
+        adult=audience=='adult'
+        if adult:self.adult()
+        who='Ioannis' if adult else 'Genevieve'
+        try:
+            rows=[film_index.row(r) for r in self.post('list',profile=who)['editions']]
+            if adult:
+                if not poll:self.entries=self.scanned()
+                rows.extend(self.scan.rows(self.entries))
+                self.adult()
+        except ValueError:
+            if adult:self.lock()
+            raise
+        return dict(viewer=who,unlocked=bool(self.token),expires=max(0,int(self.until-time.monotonic())),editions=rows)
+
+    def lookup(self,eid):
+        if not isinstance(eid,str):raise ValueError('Select a movie')
+        if self.token and time.monotonic()>=self.until:self.lock()
+        if eid.startswith('scan-'):
+            entry=next((e for e in self.scanned() if e['id']==eid),None)
+            if not entry:raise ValueError('Movie changed or unavailable. Refresh films.')
+            result=self.scan.document(entry)
+            self.adult()
+            return result
+        doc=self.post('preshow',id=eid)
+        if (doc.get('schema')!='chapel-cinema.playback' or doc.get('schemaVersion')!=1
+                or doc.get('editionId')!=eid):
+            raise ValueError('Unknown PreShow document or wrong edition')
+        root=Path(self.cfg['library_root']).resolve()
+        path=root/doc['relativeFile']
+        if (path.is_symlink() or path.resolve().parent.parent!=root or path.name!=doc['file']
+                or path.suffix.lower()!='.mkv' or not path.is_file()):
+            raise ValueError('Check the local _CinemaLibrary path and selected edition.')
+        side=path.with_suffix('.playback.json')
+        if side.is_symlink() or not side.is_file():
+            raise ValueError('In Studio use Family & library → Create missing PreShow files.')
+        disk=json.loads(side.read_text(encoding='utf-8-sig'))
+        if any(disk.get(k)!=doc.get(k) for k in ('schema','schemaVersion','movieId','editionId','sha256','file','video','stereo','playback')):
+            raise ValueError('Playback file differs from the live Studio catalogue.')
+        return doc,path
+
+
+def description(doc):
+    p=doc['playback']
+    display=p['display']
+    player=p['player']
+    mode=p['projector']['mode'] or 'Manual review required'
+    prompt=[doc['title'],p['preferredProfile'] or 'Unknown layout',
+            f"{display['width']} × {display['height']} @ {float(Fraction(display['refreshHz'])):.3f} Hz",
+            'Titan '+mode, 'MPC '+player['scaling']+' / '+player['aspectRatio'],
+            doc['video']['colour']+' → '+p['projector']['output']]
+    if p['requiresGlasses']:prompt.append('Glasses on')
+    if p['hue']=='disable':prompt.append('Stop Hue Sync')
+    prompt.extend(p.get('review',[]))
+    return ' · '.join(prompt)
+
+
+def signal_ok(actual,target):
+    return actual[1:3]==target[:2] and abs(actual[3]-target[2])<0.01
+
+
+def find_mode(device,target):
+    w,h,hz=target
+    choices=list(win.available(device).values())
+    for rate in dict.fromkeys((int(hz),round(hz))):
+        for dm in choices:
+            if win.dimensions(dm)==(w,h,rate):
+                return dm
+    raise ValueError('No matching Windows mode. Create and test it on the cinema PC first.')
+
+
+class Feature:
+    def __init__(self, library, hide, clock=time.monotonic):
+        self.library,self.hide,self.clock=library,hide,clock
+        self.cfg=library.cfg
+        self.proc=self.previous=self.pending=None
+        self.started=0
+
+    def inspect(self,eid):
+        doc,path=self.library.lookup(eid)
+        p=doc['playback']
+        key=p['preferredProfile']
+        if not key or p['projector']['mode'] is None:
+            raise ValueError('Missing compatible playback mode. Choose another edition.')
+        overrides=self.cfg.get('profiles',{}).get(key,{})
+        player=Path(overrides.get('player') or self.cfg['player'])
+        if not player.is_absolute() or player.name.lower() not in ('mpc-be.exe','mpc-be64.exe','mpc-hc.exe','mpc-hc64.exe') or not player.is_file():
+            raise ValueError('Set an installed MPC executable in feature-settings.json.')
+        d=p['display']
+        w,h=d['width'],d['height']
+        if not d['exactRaster'] and overrides.get('size'):
+            w,h=overrides['size']
+        target=(w,h,float(Fraction(d['refreshHz'])))
+        needle=self.cfg['display'].strip().lower()
+        screens=[(k,v) for k,v in win.displays().items() if needle and (needle in v[0].lower() or needle==k.lower())]
+        if len(screens)!=1:
+            raise ValueError('Select one active extended projector display in feature-settings.json.')
+        device,before=screens[0]
+        dm=None
+        if not signal_ok(before,target):
+            if not self.cfg.get('switch_display',False):
+                raise ValueError(f'Set {w} × {h} @ {target[2]:.3f} Hz first or enable display switching.')
+            dm=find_mode(device,target)
+            win.switch(device,dm,2)
+        return doc,path,player,target,device,before,dm
+
+    def prepare(self,eid):
+        doc,path,player,target,device,before,dm=self.inspect(eid)
+        self.hide()
+        if dm is not None:
+            self.previous=(device,win.mode(device),before)
+            win.switch(device,dm,4)
+            time.sleep(1.4)
+        active=win.displays().get(device)
+        if not active or active[0]!=before[0] or not signal_ok(active,target):
+            raise ValueError('Windows active signal differs from requested timing.')
+        self.pending=(doc,path,player,target,device,active[0])
+        self.deadline=self.clock()+45
+        return f"{active[0]} {active[1]} × {active[2]} @ {active[3]:.3f} Hz · {player.name} · "+description(doc)
+
+    def launch(self):
+        doc,path,player,target,device,name=self.pending
+        current,source=self.library.lookup(doc['editionId'])
+        signal=win.displays().get(device)
+        if (self.clock()>=self.deadline or not signal or signal[0]!=name or not signal_ok(signal,target)
+                or current['sha256']!=doc['sha256'] or source!=path):
+            raise ValueError('Confirmation expired or signal changed. Repeat the check.')
+        self.proc=subprocess.Popen([str(player),str(path),'/new','/fullscreen','/play','/close'])
+        self.started=self.clock()
+        self.pending=None
+
+    def close(self):
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.terminate()
+            self.proc.wait(timeout=4)
+        self.proc=self.pending=None
+        if self.previous:
+            device,old,before=self.previous
+            win.switch(device,old,4)
+            time.sleep(1.4)
+            active=win.displays().get(device)
+            if not active or active[0]!=before[0] or not signal_ok(active,before[1:]):
+                raise ValueError('Check Windows display restoration before continuing.')
+            self.previous=None
+
+
+if __name__ == '__main__':
+    import getpass
+    config=json.loads((BASE/'config.json').read_text(encoding='utf-8-sig'))
+    url=f"http://127.0.0.1:{int(config['port'])}/api/feature-unlock"
+    req=urllib.request.Request(url,json.dumps({'pin':getpass.getpass('Studio parent PIN: ')}).encode(),
+            {'X-Cinema-Token':config['control_token'],'Content-Type':'application/json'})
+    try:
+        with urllib.request.urlopen(req,timeout=7):
+            print('Studio session unlocked for trusted PreShow controllers. Click Adults.')
+    except urllib.error.HTTPError as err:
+        print(json.load(err).get('error','Unlock failed'))

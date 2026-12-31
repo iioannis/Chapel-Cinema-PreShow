@@ -10,6 +10,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
+from feature import Feature, Library, settings, description
 from sequencer import Engine, ACTIVE, validate
 from ha_setup import load_bindings, generate
 
@@ -80,8 +81,10 @@ def main():
             return max(0, media_player.get_length() // 1000)
 
     commands, jobs, events = queue.Queue(), queue.Queue(), queue.Queue()
+    library = Library(settings())
+    feature = Feature(library,root.withdraw)
     engine = Engine(Player(), lambda name: resolve_video(folder, name),
-                    lambda gen, req, body: jobs.put((gen, req, body)), bindings)
+                    lambda gen, req, body: jobs.put((gen, req, body)), bindings,feature=feature)
     snapshot = engine.snapshot()
     token = config['control_token']
     preset_path = BASE / 'running-orders.json'
@@ -158,7 +161,7 @@ def main():
             if not self.authorized():
                 return self.reply({'error': 'Use the private link in Control-Link.txt.'}, 403)
             if path == '/api/state':
-                return self.reply(snapshot)
+                return self.reply(dict(snapshot,adultUnlocked=bool(library.token)))
             if path == '/api/catalog':
                 videos = sorted(str(p.relative_to(folder)).replace('\\', '/') for p in folder.rglob('*')
                                 if p.is_file() and p.suffix.lower() in EXTENSIONS and p.resolve().is_relative_to(folder.resolve())) if folder.is_dir() else []
@@ -183,13 +186,32 @@ def main():
                 path = urlsplit(self.path).path
                 if not path.startswith('/api/'):
                     raise ValueError('Invalid command')
+                if path=='/api/feature-unlock':
+                    if self.client_address[0]!='127.0.0.1':
+                        return self.reply({'error':'Unlock on cinema PC'},403)
+                    library.unlock(body['pin'])
+                    return self.reply({'ok':True})
+                if path=='/api/features':
+                    return self.reply(library.list(body.get('audience','auto'),body.get('poll') is True))
+                if path=='/api/feature-lock':
+                    library.lock()
+                    return self.reply({'ok':True})
+                if path=='/api/feature-check':
+                    doc,_=library.lookup(body.get('id'))
+                    summary=description(doc)
+                    try:
+                        feature.inspect(doc['editionId'])
+                        check='Ready for operator confirmation'
+                    except (ValueError,RuntimeError,OSError) as e:
+                        check=str(e)
+                    return self.reply(dict(summary=summary,check=check,fallbacks=doc.get('fallbacks',[])))
                 result = queue.Queue(maxsize=1)
                 commands.put((path[5:], body, result))
                 error = result.get(timeout=15)
                 self.reply({'error': error} if error else {'ok': True}, 400 if error else 200)
             except queue.Empty:
                 self.reply({'error': 'Controller busy; check status before retrying.'}, 503)
-            except (ValueError, TypeError) as error:
+            except (ValueError, TypeError, KeyError, OSError, RuntimeError) as error:
                 self.reply({'error': str(error)}, 400)
 
     server = ThreadingHTTPServer((config['listen'], config['port']), Handler)
@@ -224,9 +246,15 @@ def main():
     print('\nCinema sequencer: ' + link)
     print('IMPORTANT: replace the old pre-show automation with Home-Assistant-Sequencer.yaml.')
     print('Existing config.json preserved. No automatic start/finish/cancel lighting cues.\n')
-    webbrowser.open(link)
+    if config['listen'] in ('0.0.0.0','','127.0.0.1','localhost'):
+        webbrowser.open(f"http://127.0.0.1:{config['port']}/#token={token}")
+    else:
+        webbrowser.open(link)
     tick()
-    root.mainloop()
+    try:
+        root.mainloop()
+    finally:
+        feature.close()
 
 
 if __name__ == '__main__':

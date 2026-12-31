@@ -1,0 +1,16 @@
+{
+  "studio_port": 8766,
+  "library_root": "K:\\Movies\\_CinemaLibrary",
+  "studio_directory": "C:\\Video Editing Utils\\CinemaMasteringPipeline",
+  "player": "C:\\Program Files\\MPC-BE x64\\mpc-be64.exe",
+  "display": "Altitude",
+  "switch_display": false,
+  "profiles": {
+    "2d-sdr": {"size": [3840, 2160]},
+    "2d-hdr10": {"size": [3840, 2160]},
+    "half-sbs-4k": {},
+    "raster-1080p": {},
+    "raster-4k": {},
+    "full-tb-4k": {}
+  }
+}
